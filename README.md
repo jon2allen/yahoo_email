@@ -1,0 +1,103 @@
+# Yahoo Mail CLI Client
+
+An offline-first, highly resilient Command Line Interface (CLI) client for Yahoo Mail. It implements local metadata caching in SQLite to bypass Yahoo's strict bandwidth throttling and connection limits, providing fast local listing, full-text searching, and on-demand content caching.
+
+## Features
+
+- **Offline-First Hybrid Caching**: Syncs email headers, sizes, and read flags into a local SQLite database (`yahoo_mail.db`).
+- **Resilient Sync Engine**: Automatically recovers from connection timeouts or Yahoo IMAP drops. Uses a 30-attempt auto-retry reconnect loop and resumes exactly where it left off.
+- **Fast Local Search**: Full-text keyword searches across Sender, Subject, and cached Body fields in milliseconds.
+- **Remote IMAP Search**: Runs queries directly on the Yahoo server on-demand and caches the metadata for new results on-the-fly.
+- **On-Demand Content Fetching**: Downloads and caches full email bodies only when viewed.
+- **Mailbox Manipulation**: Fully supports marking as read/unread, moving folders, and deleting emails (moves to Yahoo Trash folder).
+- **Database Inspector**: Standalone utility tool to execute ad-hoc SQL queries and view sync statistics.
+
+## Project Structure
+
+- `yahoo_email_cli.py`: Main CLI tool mapping user commands to operations.
+- `client.py`: IMAP SSL client logic, folder management, sync loop, and keep-alives.
+- `database.py`: Local SQLite schema creation, CRUD functions, and search routines.
+- `db_inspect.py`: Ad-hoc SQL query tool and caching statistic viewer.
+
+## Setup & Configuration
+
+1. **Clone/Copy Files**: Ensure all files are in a dedicated directory.
+2. **Create Credentials File**: Create a `yahoo.txt` file in the same directory containing:
+   - Line 1: Your Yahoo email address
+   - Line 2: Your Yahoo App Password (generate this under Yahoo Account Info -> Security)
+   - Line 3: Yahoo IMAP server address (`imap.mail.yahoo.com`)
+
+Example `yahoo.txt`:
+```text
+yourname@yahoo.com
+your-app-password-here
+imap.mail.yahoo.com
+```
+
+3. **Initialize Database**:
+   ```bash
+   ./yahoo_email_cli.py init
+   ```
+
+## Usage
+
+### 1. Sync Mailbox
+Syncs your inbox folder. If the connection fails mid-sync, run it again to resume.
+```bash
+./yahoo_email_cli.py sync
+```
+*Optional parameters:*
+- `--folder <name>` or `-f <name>`: Sync a specific folder (defaults to `INBOX`).
+- `--all` or `-a`: Sync all folders on the server.
+
+### 2. List Cached Emails
+Lists messages stored in the local cache.
+```bash
+./yahoo_email_cli.py list
+```
+*Optional parameters:*
+- `--limit <number>` or `-l <number>`: Defaults to 50.
+- `--offset <number>` or `-o <number>`: Starting index for pagination.
+- `--folder <name>` or `-f <name>`: Folder to list (defaults to `INBOX`).
+
+### 3. Search Emails
+```bash
+# Search local DB for emails containing "invoice"
+./yahoo_email_cli.py search "invoice"
+
+# Search Yahoo IMAP server directly and sync missing metadata
+./yahoo_email_cli.py search "tax return" --remote
+```
+
+### 4. View Email Details and Body
+Fetches and displays the full text of the email. Automatically caches it locally on the first run.
+```bash
+./yahoo_email_cli.py view <UID>
+```
+
+### 5. Manipulate Emails
+```bash
+# Mark as read or unread
+./yahoo_email_cli.py mark <UID> read
+./yahoo_email_cli.py mark <UID> unread
+
+# Move to another folder
+./yahoo_email_cli.py move <UID> "Archive"
+
+# Delete email (moves to Trash)
+./yahoo_email_cli.py delete <UID>
+```
+
+### 6. Inspect Database
+Check sync stats or run custom SQL commands:
+```bash
+# View summary stats
+./db_inspect.py
+
+# Find emails larger than 10MB
+./db_inspect.py "SELECT uid, sender, subject, size FROM emails WHERE size > 10485760"
+```
+
+## License
+
+This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
