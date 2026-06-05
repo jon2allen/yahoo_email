@@ -1,0 +1,348 @@
+import imaplib
+import email
+from email.header import decode_header
+from email.utils import parsedate_to_datetime
+import os
+import re
+import logging
+import database
+
+class IMAPConnectionManager:
+    def __init__(self, credentials_path=None):
+        self.credentials_path = credentials_path
+        self.mail = None
+        self.email_address = None
+        self.app_password = None
+        self.imap_server = None
+
+    def __enter__(self):
+        # Read credentials
+        self.email_address, self.app_password, self.imap_server = read_credentials(self.credentials_path)
+        if not all([self.email_address, self.app_password, self.imap_server]):
+            raise ValueError("Invalid credentials in configuration file.")
+        
+        IMAP_PORT = 993
+        logging.info("Connecting to %s:%s...", self.imap_server, IMAP_PORT)
+        self.mail = imaplib.IMAP4_SSL(self.imap_server, IMAP_PORT)
+        
+        logging.info("Logging in as %s...", self.email_address)
+        self.mail.login(self.email_address, self.app_password)
+        logging.info("Login successful.")
+        
+        return self.mail
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        if self.mail:
+            try:
+                self.mail.logout()
+                logging.info("Logged out from IMAP server.")
+            except Exception as e:
+                logging.error("Error logging out: %s", e)
+
+def read_credentials(file_path=None):
+    paths_to_try = []
+    if file_path:
+        paths_to_try.append(file_path)
+    else:
+        # 1. Current working directory
+        paths_to_try.append("yahoo.txt")
+        # 2. Same directory as the script
+        script_dir = os.path.dirname(os.path.abspath(__file__))
+        paths_to_try.append(os.path.join(script_dir, "yahoo.txt"))
+        # 3. Parent directory
+        paths_to_try.append(os.path.join(script_dir, "..", "yahoo.txt"))
+
+    for path in paths_to_try:
+        if os.path.exists(path):
+            try:
+                with open(path, 'r') as f:
+                    lines = [line.strip() for line in f.readlines() if line.strip()]
+                    if len(lines) >= 3:
+                        return lines[0], lines[1], lines[2]
+            except Exception as e:
+                logging.error("Error reading credentials at %s: %s", path, e)
+    return None, None, None
+
+def list_folders(mail):
+    status, folder_list = mail.list()
+    folders = []
+    if status == 'OK':
+        for f in folder_list:
+            decoded = f.decode('utf-8', errors='ignore')
+            # Look for folder name at the end
+            # e.g., (\HasNoChildren) "/" "Inbox" or (\HasNoChildren) "/" Trash
+            match = re.search(r'\((?P<flags>.*?)\)\s+"(?P<delimiter>.*?)"\s+(?P<name>.*)', decoded)
+            if match:
+                name = match.group('name').strip('"')
+                folders.append(name)
+            else:
+                match_unquoted = re.search(r'\((?P<flags>.*?)\)\s+(?P<delimiter>\S+)\s+(?P<name>.*)', decoded)
+                if match_unquoted:
+                    name = match_unquoted.group('name').strip('"')
+                    folders.append(name)
+    return folders
+
+def sync_folder(mail, folder_name):
+    logging.info("Starting sync for folder: %s", folder_name)
+    
+    # 1. Select folder and verify status
+    status, data = mail.select(folder_name)
+    if status != 'OK':
+        logging.error("Failed to select folder %s: %s", folder_name, data)
+        return False
+        
+    # Get current UIDVALIDITY from response
+    # Select returns [b'total_messages'] and response headers contain UIDVALIDITY
+    # imaplib stores response headers in response tuples, let's get it safely.
+    # Note: mail.response('UIDVALIDITY') can be used, or parse the select output
+    uid_validity = None
+    if mail.welcome:
+        # Try retrieving UIDVALIDITY from session metadata
+        res, val = mail.response('UIDVALIDITY')
+        if res == 'OK' and val and val[0]:
+            uid_validity = int(val[0])
+            
+    if not uid_validity:
+        # Fallback to search/parse
+        try:
+            # Send status command to get uid validity
+            status_res, status_data = mail.status(folder_name, '(UIDVALIDITY)')
+            if status_res == 'OK' and status_data:
+                match = re.search(r'UIDVALIDITY (\d+)', status_data[0].decode('utf-8'))
+                if match:
+                    uid_validity = int(match.group(1))
+        except Exception as e:
+            logging.warning("Could not retrieve status UIDVALIDITY: %s", e)
+            
+    if not uid_validity:
+        uid_validity = 1  # Dummy fallback if not found
+
+    # 2. Check local db UIDVALIDITY
+    local_validity = database.get_folder_uid_validity(folder_name)
+    if local_validity is None:
+        database.upsert_folder(folder_name, uid_validity)
+    elif local_validity != uid_validity:
+        logging.warning("UIDVALIDITY changed from %s to %s. Invalidation required.", local_validity, uid_validity)
+        database.clear_folder_emails(folder_name)
+        database.upsert_folder(folder_name, uid_validity)
+
+    # 3. Fetch server UIDs
+    status, data = mail.uid('search', None, 'ALL')
+    if status != 'OK':
+        logging.error("Failed to fetch server UIDs: %s", status)
+        return False
+        
+    server_uids = set()
+    if data and data[0]:
+        server_uids = {int(x) for x in data[0].split()}
+
+    # 4. Compare with local UIDs
+    local_uids = database.get_local_uids(folder_name)
+    
+    deleted_uids = local_uids - server_uids
+    new_uids = sorted(list(server_uids - local_uids))
+
+    # Clean up deleted UIDs
+    if deleted_uids:
+        logging.info("Deleting %d removed emails from database", len(deleted_uids))
+        database.delete_emails_by_uids(folder_name, deleted_uids)
+
+    # Fetch new UIDs in batches
+    if new_uids:
+        logging.info("Fetching metadata for %d new emails", len(new_uids))
+        batch_size = 100
+        for i in range(0, len(new_uids), batch_size):
+            batch = new_uids[i:i + batch_size]
+            fetch_and_save_metadata(mail, folder_name, batch)
+            # Periodic Keep-Alive
+            mail.noop()
+
+    logging.info("Sync complete for folder: %s", folder_name)
+    return True
+
+def fetch_and_save_metadata(mail, folder_name, uids):
+    uids_str = ','.join(str(u) for u in uids)
+    # Fetch headers, size, and flags
+    status, data = mail.uid('fetch', uids_str, '(BODY.PEEK[HEADER] RFC822.SIZE FLAGS)')
+    if status != 'OK' or not data:
+        logging.error("Failed fetching metadata for UIDs: %s", uids_str)
+        return
+
+    emails_to_insert = []
+    
+    for response_part in data:
+        if isinstance(response_part, tuple) and len(response_part) >= 2:
+            envelope_info = response_part[0].decode('utf-8', errors='ignore')
+            header_bytes = response_part[1]
+            
+            uid_match = re.search(r'UID (\d+)', envelope_info)
+            size_match = re.search(r'RFC822\.SIZE (\d+)', envelope_info)
+            seen = 1 if '\\Seen' in envelope_info else 0
+            
+            if uid_match:
+                uid = int(uid_match.group(1))
+                size = int(size_match.group(1)) if size_match else 0
+                
+                msg = email.message_from_bytes(header_bytes)
+                
+                sender = msg.get("From", "N/A")
+                try:
+                    decoded_sender = decode_header(sender)
+                    sender_parts = []
+                    for part, charset in decoded_sender:
+                        if isinstance(part, bytes):
+                            sender_parts.append(part.decode(charset if charset else 'utf-8', errors='replace'))
+                        else:
+                            sender_parts.append(part)
+                    sender = "".join(sender_parts).replace('\n', ' ').replace('\r', ' ')
+                except Exception:
+                    pass
+                    
+                subject = msg.get("Subject", "N/A")
+                try:
+                    decoded_subject = decode_header(subject)
+                    subject_parts = []
+                    for part, charset in decoded_subject:
+                        if isinstance(part, bytes):
+                            subject_parts.append(part.decode(charset if charset else 'utf-8', errors='replace'))
+                        else:
+                            subject_parts.append(part)
+                    subject = "".join(subject_parts).replace('\n', ' ').replace('\r', ' ')
+                except Exception:
+                    pass
+                    
+                send_date = msg.get("Date", "N/A")
+                try:
+                    dt = parsedate_to_datetime(send_date)
+                    send_date = dt.strftime("%Y-%m-%d %H:%M:%S")
+                except Exception:
+                    pass
+                    
+                msg_id = msg.get("Message-ID", "")
+                
+                emails_to_insert.append({
+                    'uid': uid,
+                    'message_id': msg_id,
+                    'folder': folder_name,
+                    'sender': sender,
+                    'subject': subject,
+                    'date': send_date,
+                    'size': size,
+                    'seen': seen
+                })
+
+    database.insert_emails(emails_to_insert)
+
+def parse_body(msg):
+    body_text = ""
+    body_html = ""
+    if msg.is_multipart():
+        for part in msg.walk():
+            content_type = part.get_content_type()
+            content_disposition = str(part.get("Content-Disposition"))
+            if "attachment" not in content_disposition:
+                payload = part.get_payload(decode=True)
+                if payload:
+                    charset = part.get_content_charset() or 'utf-8'
+                    try:
+                        decoded = payload.decode(charset, errors='replace')
+                    except Exception:
+                        decoded = payload.decode('utf-8', errors='replace')
+                    if content_type == "text/plain":
+                        body_text += decoded
+                    elif content_type == "text/html":
+                        body_html += decoded
+    else:
+        payload = msg.get_payload(decode=True)
+        if payload:
+            charset = msg.get_content_charset() or 'utf-8'
+            try:
+                body_text = payload.decode(charset, errors='replace')
+            except Exception:
+                body_text = payload.decode('utf-8', errors='replace')
+            if msg.get_content_type() == "text/html":
+                body_html = body_text
+    return body_text, body_html
+
+def fetch_full_email(mail, folder_name, uid):
+    status, _ = mail.select(folder_name)
+    if status != 'OK':
+        return None
+        
+    status, data = mail.uid('fetch', str(uid), '(RFC822)')
+    if status != 'OK' or not data:
+        return None
+        
+    for response_part in data:
+        if isinstance(response_part, tuple) and len(response_part) >= 2:
+            raw_msg = response_part[1]
+            msg = email.message_from_bytes(raw_msg)
+            body_text, body_html = parse_body(msg)
+            
+            # Cache locally
+            database.update_email_body(uid, body_text, body_html)
+            return body_text, body_html
+    return None
+
+def mark_email_seen(mail, folder_name, uid, seen=True):
+    status, _ = mail.select(folder_name)
+    if status != 'OK':
+        return False
+        
+    flag_action = '+FLAGS' if seen else '-FLAGS'
+    status, data = mail.uid('store', str(uid), flag_action, '\\Seen')
+    if status == 'OK':
+        database.update_email_seen(uid, seen)
+        return True
+    return False
+
+def move_email(mail, source_folder, uid, destination_folder):
+    status, _ = mail.select(source_folder)
+    if status != 'OK':
+        return False
+        
+    # Try using modern MOVE command
+    try:
+        status, data = mail.uid('move', str(uid), destination_folder)
+        if status == 'OK':
+            # Update local DB folder assignment
+            with database.get_connection() as conn:
+                conn.execute("UPDATE emails SET folder = ? WHERE uid = ?", (destination_folder, uid))
+                conn.commit()
+            return True
+    except Exception:
+        # Fallback to copy + delete + expunge
+        pass
+        
+    status, data = mail.uid('copy', str(uid), destination_folder)
+    if status == 'OK':
+        mail.uid('store', str(uid), '+FLAGS', '\\Deleted')
+        mail.uid('expunge')
+        with database.get_connection() as conn:
+            conn.execute("UPDATE emails SET folder = ? WHERE uid = ?", (destination_folder, uid))
+            conn.commit()
+        return True
+    return False
+
+def delete_email(mail, folder_name, uid):
+    # Try to find a Trash folder
+    folders = list_folders(mail)
+    trash_folder = None
+    for f in folders:
+        if f.lower() in ['trash', 'deleted', 'deleted items', 'bin']:
+            trash_folder = f
+            break
+            
+    if trash_folder and folder_name != trash_folder:
+        return move_email(mail, folder_name, uid, trash_folder)
+    else:
+        # Already in trash or no trash folder found, mark as deleted
+        status, _ = mail.select(folder_name)
+        if status == 'OK':
+            mail.uid('store', str(uid), '+FLAGS', '\\Deleted')
+            mail.uid('expunge')
+            with database.get_connection() as conn:
+                conn.execute("DELETE FROM emails WHERE uid = ?", (uid,))
+                conn.commit()
+            return True
+    return False
