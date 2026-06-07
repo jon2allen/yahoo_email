@@ -10,8 +10,8 @@ echo "=========================================="
 echo "Sync started: $(date)"
 echo "=========================================="
 
-# Run sync for all folders
-python3 ./yahoo_email_cli.py sync --all
+# Run sync for all folders with python -u (unbuffered output) to enable real-time logs
+python3 -u ./yahoo_email_cli.py sync --all
 
 echo "Sync finished: $(date)"
 echo "=========================================="
