@@ -86,11 +86,11 @@ def list_folders(mail):
                     folders.append(name)
     return folders
 
-def sync_folder(mail, folder_name):
+def sync_folder(mail, folder_name, days=None):
     if folder_name.upper() == 'INBOX':
         folder_name = 'INBOX'
         
-    logging.info("Starting sync for folder: %s", folder_name)
+    logging.info("Starting sync for folder: %s (days=%s)", folder_name, days)
     
     # 1. Select folder and verify status
     status, data = mail.select(folder_name)
@@ -128,7 +128,14 @@ def sync_folder(mail, folder_name):
         database.upsert_folder(folder_name, uid_validity)
 
     # 3. Fetch server UIDs
-    status, data = mail.uid('search', None, 'ALL')
+    if days is not None:
+        import datetime
+        since_date = datetime.date.today() - datetime.timedelta(days=days)
+        date_str = since_date.strftime("%d-%b-%Y") # e.g. "06-Jun-2026"
+        status, data = mail.uid('search', None, 'SINCE', date_str)
+    else:
+        status, data = mail.uid('search', None, 'ALL')
+        
     if status != 'OK':
         logging.error("Failed to fetch server UIDs: %s", status)
         return False
@@ -138,7 +145,15 @@ def sync_folder(mail, folder_name):
         server_uids = {int(x) for x in data[0].split()}
 
     # 4. Compare with local UIDs
-    local_uids = database.get_local_uids(folder_name)
+    if days is not None:
+        since_date_db = since_date.strftime("%Y-%m-%d 00:00:00")
+        local_uids = database.get_local_uids_since_date(folder_name, since_date_db)
+        if server_uids:
+            min_server_uid = min(server_uids)
+            local_uids_by_uid = database.get_local_uids_above_uid(folder_name, min_server_uid)
+            local_uids = local_uids.union(local_uids_by_uid)
+    else:
+        local_uids = database.get_local_uids(folder_name)
     
     deleted_uids = local_uids - server_uids
     new_uids = sorted(list(server_uids - local_uids))

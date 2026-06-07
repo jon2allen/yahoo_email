@@ -24,7 +24,7 @@ def print_email_list(emails):
         size = f"{e['size']} B" if e['size'] is not None else "N/A"
         print(f"{e['uid']:<10} | {seen_str:<4} | {sender:<30} | {subject:<50} | {date:<20} | {size:<10}")
 
-def sync_cmd(folder=None, all_folders=False):
+def sync_cmd(folder=None, all_folders=False, days=None):
     database.init_db()
     target_folder = folder or "INBOX"
     if target_folder.upper() == 'INBOX':
@@ -41,11 +41,11 @@ def sync_cmd(folder=None, all_folders=False):
                     folders = client.list_folders(mail)
                     print(f"Syncing all folders: {folders}")
                     for f in folders:
-                        print(f"Syncing '{f}'...")
-                        client.sync_folder(mail, f)
+                        print(f"Syncing '{f}' (days={days})...")
+                        client.sync_folder(mail, f, days=days)
                 else:
-                    print(f"Syncing folder '{target_folder}'...")
-                    client.sync_folder(mail, target_folder)
+                    print(f"Syncing folder '{target_folder}' (days={days})...")
+                    client.sync_folder(mail, target_folder, days=days)
             
             print("Sync completed successfully.")
             return
@@ -226,6 +226,7 @@ def main():
     sync_parser = subparsers.add_parser("sync", help="Synchronize local database with Yahoo mail server")
     sync_parser.add_argument("--folder", "-f", default="INBOX", help="Folder to sync (default: INBOX)")
     sync_parser.add_argument("--all", "-a", action="store_true", help="Sync all folders on the server")
+    sync_parser.add_argument("--days", "-d", type=int, help="Limit sync to emails received in the last N days (for fast incremental updates)")
     
     list_parser = subparsers.add_parser("list", help="List cached emails in the database")
     list_parser.add_argument("--folder", "-f", default="INBOX", help="Folder to list (default: INBOX)")
@@ -273,7 +274,7 @@ def main():
         database.init_db()
         print("Database initialized successfully.")
     elif args.command == "sync":
-        sync_cmd(folder=args.folder, all_folders=args.all)
+        sync_cmd(folder=args.folder, all_folders=args.all, days=args.days)
     elif args.command == "list":
         database.init_db()
         emails = database.list_emails(folder_name=args.folder, limit=args.limit, offset=args.offset)

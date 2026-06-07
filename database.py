@@ -64,6 +64,18 @@ def get_local_uids(folder_name):
         cursor.execute("SELECT uid FROM emails WHERE folder = ?", (folder_name,))
         return {row['uid'] for row in cursor.fetchall()}
 
+def get_local_uids_since_date(folder_name, date_str):
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT uid FROM emails WHERE folder = ? AND date >= ?", (folder_name, date_str))
+        return {row['uid'] for row in cursor.fetchall()}
+
+def get_local_uids_above_uid(folder_name, min_uid):
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT uid FROM emails WHERE folder = ? AND uid >= ?", (folder_name, min_uid))
+        return {row['uid'] for row in cursor.fetchall()}
+
 def delete_emails_by_uids(folder_name, uids):
     if not uids:
         return
