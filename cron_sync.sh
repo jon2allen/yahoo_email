@@ -10,8 +10,14 @@ echo "=========================================="
 echo "Sync started: $(date)"
 echo "=========================================="
 
-# Run sync for all folders with python -u (unbuffered output) to enable real-time logs
-python3 -u ./yahoo_email_cli.py sync --all
+# Run fast rolling sync (last 2 days) for all folders to optimize speed/bandwidth.
+# You can pass arguments to this script (e.g. ./cron_sync.sh) to override if needed.
+DAYS_ARG="--days 2"
+if [ "$#" -gt 0 ]; then
+    DAYS_ARG="$@"
+fi
+
+python3 -u ./yahoo_email_cli.py sync --all $DAYS_ARG
 
 echo "Sync finished: $(date)"
 echo "=========================================="
