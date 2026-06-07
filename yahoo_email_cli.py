@@ -27,6 +27,9 @@ def print_email_list(emails):
 def sync_cmd(folder=None, all_folders=False):
     database.init_db()
     target_folder = folder or "INBOX"
+    if target_folder.upper() == 'INBOX':
+        target_folder = 'INBOX'
+        
     max_retries = 30
     retry_delay = 5
     
@@ -102,8 +105,11 @@ def view_email_cmd(uid, force_remote=False):
 
 def search_cmd(query, folder=None, limit=50, offset=0, remote=False):
     database.init_db()
+    target_folder = folder or "INBOX"
+    if target_folder.upper() == 'INBOX':
+        target_folder = 'INBOX'
+        
     if remote:
-        target_folder = folder or "INBOX"
         print(f"Executing remote search for '{query}' in folder '{target_folder}'...")
         try:
             with client.IMAPConnectionManager() as mail:
@@ -143,7 +149,7 @@ def search_cmd(query, folder=None, limit=50, offset=0, remote=False):
             print(f"Remote search error: {e}")
     else:
         print(f"Executing local search for '{query}'...")
-        emails = database.search_emails(query, folder_name=folder, limit=limit, offset=offset)
+        emails = database.search_emails(query, folder_name=target_folder, limit=limit, offset=offset)
         print_email_list(emails)
 
 def mark_cmd(uid, status_val):
@@ -171,6 +177,9 @@ def move_cmd(uid, destination_folder):
         print(f"Email with UID {uid} not found locally.")
         return
     source_folder = email_data['folder']
+    if destination_folder.upper() == 'INBOX':
+        destination_folder = 'INBOX'
+        
     print(f"Moving email UID {uid} from '{source_folder}' to '{destination_folder}'...")
     try:
         with client.IMAPConnectionManager() as mail:
@@ -249,6 +258,12 @@ def main():
     
     args = parser.parse_args()
     
+    # Normalize folder name inputs
+    if hasattr(args, 'folder') and args.folder and args.folder.upper() == 'INBOX':
+        args.folder = 'INBOX'
+    if hasattr(args, 'destination') and args.destination and args.destination.upper() == 'INBOX':
+        args.destination = 'INBOX'
+        
     logging.basicConfig(
         level=logging.WARNING,
         format='%(asctime)s - %(levelname)s - %(message)s'

@@ -74,15 +74,22 @@ def list_folders(mail):
             match = re.search(r'\((?P<flags>.*?)\)\s+"(?P<delimiter>.*?)"\s+(?P<name>.*)', decoded)
             if match:
                 name = match.group('name').strip('"')
+                if name.upper() == 'INBOX':
+                    name = 'INBOX'
                 folders.append(name)
             else:
                 match_unquoted = re.search(r'\((?P<flags>.*?)\)\s+(?P<delimiter>\S+)\s+(?P<name>.*)', decoded)
                 if match_unquoted:
                     name = match_unquoted.group('name').strip('"')
+                    if name.upper() == 'INBOX':
+                        name = 'INBOX'
                     folders.append(name)
     return folders
 
 def sync_folder(mail, folder_name):
+    if folder_name.upper() == 'INBOX':
+        folder_name = 'INBOX'
+        
     logging.info("Starting sync for folder: %s", folder_name)
     
     # 1. Select folder and verify status
@@ -92,20 +99,14 @@ def sync_folder(mail, folder_name):
         return False
         
     # Get current UIDVALIDITY from response
-    # Select returns [b'total_messages'] and response headers contain UIDVALIDITY
-    # imaplib stores response headers in response tuples, let's get it safely.
-    # Note: mail.response('UIDVALIDITY') can be used, or parse the select output
     uid_validity = None
     if mail.welcome:
-        # Try retrieving UIDVALIDITY from session metadata
         res, val = mail.response('UIDVALIDITY')
         if res == 'OK' and val and val[0]:
             uid_validity = int(val[0])
             
     if not uid_validity:
-        # Fallback to search/parse
         try:
-            # Send status command to get uid validity
             status_res, status_data = mail.status(folder_name, '(UIDVALIDITY)')
             if status_res == 'OK' and status_data:
                 match = re.search(r'UIDVALIDITY (\d+)', status_data[0].decode('utf-8'))
@@ -115,8 +116,8 @@ def sync_folder(mail, folder_name):
             logging.warning("Could not retrieve status UIDVALIDITY: %s", e)
             
     if not uid_validity:
-        uid_validity = 1  # Dummy fallback if not found
-
+        uid_validity = 1
+        
     # 2. Check local db UIDVALIDITY
     local_validity = database.get_folder_uid_validity(folder_name)
     if local_validity is None:
@@ -161,6 +162,9 @@ def sync_folder(mail, folder_name):
     return True
 
 def fetch_and_save_metadata(mail, folder_name, uids):
+    if folder_name.upper() == 'INBOX':
+        folder_name = 'INBOX'
+        
     uids_str = ','.join(str(u) for u in uids)
     # Fetch headers, size, and flags
     status, data = mail.uid('fetch', uids_str, '(BODY.PEEK[HEADER] RFC822.SIZE FLAGS)')
@@ -265,6 +269,9 @@ def parse_body(msg):
     return body_text, body_html
 
 def fetch_full_email(mail, folder_name, uid):
+    if folder_name.upper() == 'INBOX':
+        folder_name = 'INBOX'
+        
     status, _ = mail.select(folder_name)
     if status != 'OK':
         return None
@@ -285,6 +292,9 @@ def fetch_full_email(mail, folder_name, uid):
     return None
 
 def mark_email_seen(mail, folder_name, uid, seen=True):
+    if folder_name.upper() == 'INBOX':
+        folder_name = 'INBOX'
+        
     status, _ = mail.select(folder_name)
     if status != 'OK':
         return False
@@ -297,6 +307,11 @@ def mark_email_seen(mail, folder_name, uid, seen=True):
     return False
 
 def move_email(mail, source_folder, uid, destination_folder):
+    if source_folder.upper() == 'INBOX':
+        source_folder = 'INBOX'
+    if destination_folder.upper() == 'INBOX':
+        destination_folder = 'INBOX'
+        
     status, _ = mail.select(source_folder)
     if status != 'OK':
         return False
@@ -325,6 +340,9 @@ def move_email(mail, source_folder, uid, destination_folder):
     return False
 
 def delete_email(mail, folder_name, uid):
+    if folder_name.upper() == 'INBOX':
+        folder_name = 'INBOX'
+        
     # Try to find a Trash folder
     folders = list_folders(mail)
     trash_folder = None
