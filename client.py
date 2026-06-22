@@ -379,3 +379,84 @@ def delete_email(mail, folder_name, uid):
                 conn.commit()
             return True
     return False
+
+def sanitize_filename(filename):
+    if not filename:
+        return "unnamed_file"
+    try:
+        decoded_parts = decode_header(filename)
+        filename_parts = []
+        for part, charset in decoded_parts:
+            if isinstance(part, bytes):
+                filename_parts.append(part.decode(charset if charset else 'utf-8', errors='replace'))
+            else:
+                filename_parts.append(part)
+        filename = "".join(filename_parts)
+    except Exception:
+        pass
+    filename = os.path.basename(filename)
+    filename = re.sub(r'[^a-zA-Z0-9_\-\.]', '_', filename)
+    return filename
+
+def sanitize_dir_name(name):
+    if not name:
+        return "unknown"
+    email_match = re.search(r'<([^>]+)>', name)
+    if email_match:
+        name = email_match.group(1)
+    name = re.sub(r'[^a-zA-Z0-9_\-\.\@]', '_', name)
+    return name
+
+def extract_attachments_from_message(msg, email_uid, folder, sender, output_base_dir):
+    attachments = []
+    
+    # Calculate the subdirectory path: output_base_dir / folder / sender
+    safe_folder = sanitize_dir_name(folder)
+    safe_sender = sanitize_dir_name(sender)
+    target_dir = os.path.join(output_base_dir, safe_folder, safe_sender)
+    
+    def process_part(part):
+        content_type = part.get_content_type()
+        content_disposition = str(part.get("Content-Disposition"))
+        filename = part.get_filename()
+        
+        is_image = content_type.startswith('image/')
+        is_attachment = "attachment" in content_disposition or filename is not None
+        
+        if is_image or is_attachment:
+            payload = part.get_payload(decode=True)
+            if payload:
+                if not filename:
+                    filename = part.get_param('name')
+                if not filename:
+                    ext = content_type.split('/')[-1] if '/' in content_type else 'bin'
+                    ext = ext.split(';')[0].strip()
+                    filename = f"image_{part.get_content_id() or 'unknown'}.{ext}"
+                
+                filename = sanitize_filename(filename)
+                os.makedirs(target_dir, exist_ok=True)
+                
+                # Prefix with email_uid to prevent name collisions
+                safe_name = f"{email_uid}_{filename}"
+                filepath = os.path.join(target_dir, safe_name)
+                
+                with open(filepath, 'wb') as f:
+                    f.write(payload)
+                
+                # Compute relative path from the output_base_dir for storage in DB
+                relative_filepath = os.path.relpath(filepath, output_base_dir)
+                
+                attachments.append({
+                    'filename': filename,
+                    'content_type': content_type,
+                    'filepath': relative_filepath,
+                    'size': len(payload)
+                })
+
+    if msg.is_multipart():
+        for part in msg.walk():
+            process_part(part)
+    else:
+        process_part(msg)
+        
+    return attachments

@@ -35,6 +35,23 @@ def init_db():
             body_html TEXT
         )
         """)
+        try:
+            conn.execute("ALTER TABLE emails ADD COLUMN attachments_checked INTEGER DEFAULT 0")
+        except sqlite3.OperationalError:
+            pass
+            
+        conn.execute("""
+        CREATE TABLE IF NOT EXISTS attachments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            email_uid INTEGER REFERENCES emails(uid),
+            folder TEXT,
+            sender TEXT,
+            filename TEXT,
+            content_type TEXT,
+            filepath TEXT,
+            size INTEGER
+        )
+        """)
         conn.commit()
 
 def get_folder_uid_validity(folder_name):
@@ -157,3 +174,18 @@ def search_emails(search_query, folder_name=None, limit=50, offset=0):
         cursor = conn.cursor()
         cursor.execute(query, params)
         return [dict(row) for row in cursor.fetchall()]
+
+def insert_attachments(email_uid, folder, sender, attachments_data):
+    if not attachments_data:
+        return
+    with get_connection() as conn:
+        conn.executemany("""
+        INSERT INTO attachments (email_uid, folder, sender, filename, content_type, filepath, size)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, [(email_uid, folder, sender, a['filename'], a['content_type'], a['filepath'], a['size']) for a in attachments_data])
+        conn.commit()
+
+def mark_attachments_checked(uid):
+    with get_connection() as conn:
+        conn.execute("UPDATE emails SET attachments_checked = 1 WHERE uid = ?", (uid,))
+        conn.commit()
