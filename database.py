@@ -40,6 +40,11 @@ def init_db():
         except sqlite3.OperationalError:
             pass
             
+        try:
+            conn.execute("ALTER TABLE emails ADD COLUMN vector_indexed INTEGER DEFAULT 0")
+        except sqlite3.OperationalError:
+            pass
+            
         conn.execute("""
         CREATE TABLE IF NOT EXISTS attachments (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -189,3 +194,21 @@ def mark_attachments_checked(uid):
     with get_connection() as conn:
         conn.execute("UPDATE emails SET attachments_checked = 1 WHERE uid = ?", (uid,))
         conn.commit()
+
+def get_unvectorized_emails(limit=500):
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT uid, folder, sender, subject, date, body_text FROM emails WHERE vector_indexed IS NULL OR vector_indexed = 0 LIMIT ?", (limit,))
+        return [dict(row) for row in cursor.fetchall()]
+
+def mark_emails_vector_indexed(uids):
+    if not uids:
+        return
+    with get_connection() as conn:
+        uids_list = list(uids)
+        for i in range(0, len(uids_list), 999):
+            chunk = uids_list[i:i+999]
+            placeholders = ','.join('?' for _ in chunk)
+            conn.execute(f"UPDATE emails SET vector_indexed = 1 WHERE uid IN ({placeholders})", chunk)
+        conn.commit()
+

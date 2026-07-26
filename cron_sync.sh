@@ -19,5 +19,8 @@ fi
 
 python3 -u ./yahoo_email_cli.py sync --all $DAYS_ARG
 
+# Index newly arrived emails into vector database if semantic search is enabled
+python3 -u ./query_emails.py --index-sync
+
 echo "Sync finished: $(date)"
 echo "=========================================="

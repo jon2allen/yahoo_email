@@ -1,0 +1,9 @@
+[general]
+db_file = "yahoo_mail.db"
+
+[semantic_search]
+enabled = true
+model_name = "all-MiniLM-L6-v2"
+chroma_path = "./chroma_db"
+auto_index_on_sync = true
+top_k_results = 20
