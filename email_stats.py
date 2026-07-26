@@ -226,6 +226,58 @@ def get_emails_by_year():
         cursor.execute(query)
         return cursor.fetchall()
 
+
+def search_emails_by_sender(search_term):
+    """Search emails by sender (case insensitive)"""
+    query = """
+    SELECT uid, sender, subject, size, date
+    FROM emails
+    WHERE LOWER(sender) LIKE LOWER(?)
+    ORDER BY date DESC
+    """
+    with sqlite3.connect(get_db_path()) as conn:
+        cursor = conn.cursor()
+        cursor.execute(query, (f"%{search_term}%",))
+        results = cursor.fetchall()
+        
+        if results:
+            for email in results:
+                print(f"UID: {email[0]}")
+                print(f"From: {email[1]}")
+                print(f"Subject: {email[2]}")
+                print(f"Date: {email[4]}")
+                print(f"Size: {email[3]} bytes")
+                print("-" * 60)
+            print(f"Found {len(results)} emails matching '{search_term}'")
+        else:
+            print(f"No emails found matching '{search_term}'")
+
+
+def search_emails_by_subject(search_term):
+    """Search emails by subject (case insensitive)"""
+    query = """
+    SELECT uid, sender, subject, size, date
+    FROM emails
+    WHERE LOWER(subject) LIKE LOWER(?)
+    ORDER BY date DESC
+    """
+    with sqlite3.connect(get_db_path()) as conn:
+        cursor = conn.cursor()
+        cursor.execute(query, (f"%{search_term}%",))
+        results = cursor.fetchall()
+        
+        if results:
+            for email in results:
+                print(f"UID: {email[0]}")
+                print(f"From: {email[1]}")
+                print(f"Subject: {email[2]}")
+                print(f"Date: {email[4]}")
+                print(f"Size: {email[3]} bytes")
+                print("-" * 60)
+            print(f"Found {len(results)} emails matching '{search_term}'")
+        else:
+            print(f"No emails found matching '{search_term}'")
+
 def main():
     print("Email Statistics Menu")
     print("=" * 50)
@@ -239,11 +291,13 @@ def main():
     print("8. Emails count by day (last 30 days)")
     print("9. Emails count by month (last 12 months)")
     print("10. Emails count by year")
+    print("11. Search case insensitive in email address")
+    print("12. Search case insensitive in subject")
     print("0. Exit")
     print("=" * 50)
     
     while True:
-        choice = input("\nEnter your choice (0-10): ")
+        choice = input("\nEnter your choice (0-12): ")
         
         if choice == "0":
             print("Exiting...")
@@ -322,6 +376,18 @@ def main():
             years = get_emails_by_year()
             for year in years:
                 print(f"{year[0]}: {year[1]} emails")
+        
+        elif choice == "11":
+            search_term = input("\nEnter search term for email address: ")
+            print(f"\nSearching for '{search_term}' in email addresses (case insensitive):")
+            print("-" * 60)
+            search_emails_by_sender(search_term)
+        
+        elif choice == "12":
+            search_term = input("\nEnter search term for subject: ")
+            print(f"\nSearching for '{search_term}' in subjects (case insensitive):")
+            print("-" * 60)
+            search_emails_by_subject(search_term)
         
         else:
             print("Invalid choice. Please try again.")

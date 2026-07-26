@@ -2,3 +2,6 @@ yahoo_mail.db
 yahoo.txt
 __pycache__/
 monitor.py
+sync.log
+chroma_db/
+*.log

@@ -21,6 +21,8 @@ show_menu() {
     echo "8.  Emails count by day (last 30 days)"
     echo "9.  Emails count by month (last 12 months)"
     echo "10. Emails count by year"
+    echo "11. Search case insensitive in email address"
+    echo "12. Search case insensitive in subject"
     echo "------------------------------------------"
     echo "0.  Exit"
     echo "=========================================="
@@ -38,7 +40,7 @@ EOF
 # Main menu loop
 while true; do
     show_menu
-    read -p "Enter your choice (0-10): " choice
+    read -p "Enter your choice (0-12): " choice
     
     case $choice in
         0)
@@ -113,6 +115,30 @@ while true; do
             echo "Emails count by year:"
             echo "------------------------------------------"
             run_statistic 10
+            read -p "Press Enter to continue..." 
+            ;;
+        11)
+            echo ""
+            echo "Search case insensitive in email address:"
+            echo "------------------------------------------"
+            read -p "Enter search term: " search_term
+            python3 "$EMAIL_STATS_PY" << EOF
+11
+$search_term
+0
+EOF
+            read -p "Press Enter to continue..." 
+            ;;
+        12)
+            echo ""
+            echo "Search case insensitive in subject:"
+            echo "------------------------------------------"
+            read -p "Enter search term: " search_term
+            python3 "$EMAIL_STATS_PY" << EOF
+12
+$search_term
+0
+EOF
             read -p "Press Enter to continue..." 
             ;;
         *)
