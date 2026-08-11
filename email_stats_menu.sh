@@ -66,6 +66,8 @@ while true; do
             echo "Emails received today: $(date '+%Y-%m-%d %H:%M:%S')"
             echo "------------------------------------------"
             run_statistic 3
+            echo ""
+            echo "Current date and time: $(date '+%Y-%m-%d %H:%M:%S')"
             read -p "Press Enter to continue..." 
             ;;
         4)

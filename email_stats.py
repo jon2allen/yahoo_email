@@ -47,7 +47,8 @@ def get_emails_from_today():
     with sqlite3.connect(get_db_path()) as conn:
         cursor = conn.cursor()
         cursor.execute(query, (f"{today}%",))
-        return cursor.fetchall()
+        emails = cursor.fetchall()
+        return emails if emails else []
 
 def get_average_emails_per_day():
     """Calculate average number of emails per day"""
@@ -324,13 +325,15 @@ def main():
             if emails:
                 for email in emails:
                     print(f"UID: {email[0]}")
-                    print(f"From: {email[1]}")
-                    print(f"Subject: {email[2]}")
-                    print(f"Date: {email[4]}")
-                    print(f"Size: {email[3]} bytes")
+                    print(f"From: {email[3]}")
+                    print(f"Subject: {email[4]}")
+                    print(f"Date: {email[5]}")
+                    print(f"Size: {email[6]} bytes")
                     print("-" * 60)
             else:
                 print("No emails received today.")
+                print(f"Current date and time: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+            print(f"\nCurrent date and time: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
         
         elif choice == "4":
             avg = get_average_emails_per_day()
