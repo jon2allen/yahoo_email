@@ -7,3 +7,7 @@ model_name = "all-MiniLM-L6-v2"
 chroma_path = "./chroma_db"
 auto_index_on_sync = true
 top_k_results = 20
+batch_size = 100
+body_text_max_length = 1500
+use_memory_optimized_mode = true
+max_embedding_workers = 2

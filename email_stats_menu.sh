@@ -63,7 +63,7 @@ while true; do
             ;;
         3)
             echo ""
-            echo "Emails received today:"
+            echo "Emails received today: $(date '+%Y-%m-%d %H:%M:%S')"
             echo "------------------------------------------"
             run_statistic 3
             read -p "Press Enter to continue..." 

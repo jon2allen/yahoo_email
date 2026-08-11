@@ -34,18 +34,21 @@ def main():
     parser.add_argument("--folder", help="Filter search results by folder name (e.g. INBOX, Sent)")
     parser.add_argument("-n", "--limit", type=int, default=20, help="Maximum number of search results to return (default: 20)")
     parser.add_argument("--config", help="Path to custom config.toml file (default: config.toml)")
-    parser.add_argument("--index-sync", action="store_true", help="Index any unvectorized emails into ChromaDB before executing query")
+    parser.add_argument("--index-sync", "--index-all", action="store_true", help="Perform full sync: index all unvectorized emails into ChromaDB vector store")
 
     args = parser.parse_args()
 
-    # Handle indexing step if requested or auto-index on query
+    # Handle indexing step if requested
     config_path = args.config
     sem_enabled = semantic_search.is_semantic_search_enabled(config_path)
 
     if args.index_sync:
-        print("Synchronizing unindexed emails into vector store...")
-        count, msg = semantic_search.index_unvectorized_emails(config_path)
-        print(f"Index status: {msg}")
+        print("Starting full vector index synchronization into ChromaDB...")
+        def print_progress(total, batch_count):
+            print(f" -> Indexed batch of {batch_count} emails. Total indexed so far: {total}")
+
+        count, msg = semantic_search.index_unvectorized_emails(config_path, batch_size=200, progress_callback=print_progress)
+        print(f"\nFinal status: {msg}")
         if not args.query:
             return
 

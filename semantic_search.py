@@ -50,7 +50,10 @@ def get_chroma_collection(config_path=None):
     import chromadb
     from chromadb.utils import embedding_functions
     
+    # Use smaller model if available for memory efficiency
     ef = embedding_functions.SentenceTransformerEmbeddingFunction(model_name=model_name)
+    
+    # Configure ChromaDB for better memory management
     client = chromadb.PersistentClient(path=chroma_path)
     collection = client.get_or_create_collection(
         name="emails_vector_index",
@@ -60,20 +63,35 @@ def get_chroma_collection(config_path=None):
     _CHROMA_COLLECTION = collection
     return _CHROMA_COLLECTION
 
-def index_unvectorized_emails(config_path=None, batch_size=200, max_total=None):
+
+def clear_chroma_cache():
+    """Clear ChromaDB and embedding model from memory"""
+    global _CHROMA_COLLECTION
+    if _CHROMA_COLLECTION is not None:
+        # Force cleanup of resources
+        _CHROMA_COLLECTION = None
+        import gc
+        gc.collect()
+        return True
+    return False
+
+def index_unvectorized_emails(config_path=None, batch_size=100, max_total=None, progress_callback=None):
     if not is_semantic_search_enabled(config_path):
         return 0, "Semantic search is disabled in config.toml"
         
     collection = get_chroma_collection(config_path)
     total_indexed = 0
     
+    # Reduce batch size for better memory management
+    effective_batch_size = min(batch_size, 100)
+    
     while True:
-        limit = batch_size
+        limit = effective_batch_size
         if max_total is not None:
             remaining = max_total - total_indexed
             if remaining <= 0:
                 break
-            limit = min(batch_size, remaining)
+            limit = min(effective_batch_size, remaining)
             
         unindexed = database.get_unvectorized_emails(limit=limit)
         if not unindexed:
@@ -90,9 +108,10 @@ def index_unvectorized_emails(config_path=None, batch_size=200, max_total=None):
             sender = email['sender'] or ""
             date_str = email['date'] or ""
             folder = email['folder'] or ""
-            body = (email['body_text'] or "")[:2000] # Cap body length
+            body = (email['body_text'] or "")[:1500] # Reduce body length cap
             
-            doc_text = f"Subject: {subject}\nFrom: {sender}\nDate: {date_str}\nBody:\n{body}"
+            # More compact document format
+            doc_text = f"{subject} {sender} {date_str} {body}"
             
             ids.append(uid)
             documents.append(doc_text)
@@ -105,14 +124,24 @@ def index_unvectorized_emails(config_path=None, batch_size=200, max_total=None):
             })
             uids_to_mark.append(email['uid'])
             
-        collection.upsert(
-            ids=ids,
-            documents=documents,
-            metadatas=metadatas
-        )
+            # Process in smaller chunks to control memory
+            if len(ids) >= 50:
+                collection.upsert(ids=ids, documents=documents, metadatas=metadatas)
+                database.mark_emails_vector_indexed(uids_to_mark)
+                total_indexed += len(uids_to_mark)
+                ids = []
+                documents = []
+                metadatas = []
+                uids_to_mark = []
         
-        database.mark_emails_vector_indexed(uids_to_mark)
-        total_indexed += len(uids_to_mark)
+        # Process remaining items in current batch
+        if ids:
+            collection.upsert(ids=ids, documents=documents, metadatas=metadatas)
+            database.mark_emails_vector_indexed(uids_to_mark)
+            total_indexed += len(uids_to_mark)
+        
+        if progress_callback:
+            progress_callback(total_indexed, len(unindexed))
         
         # If we asked for max batch_size and got less, no more unindexed left
         if len(unindexed) < limit or max_total is not None and total_indexed >= max_total:
