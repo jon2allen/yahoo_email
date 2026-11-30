@@ -140,3 +140,42 @@ To run a full manual sync through the cron script, you can pass arguments direct
 ## License
 
 This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+
+## MCP Server
+
+`mcp_server.py` exposes the Yahoo Email tools (`list_folders`, `sync_emails`, `list_emails`, `search_emails`, `view_email`, `mark_email`, `move_email`, `delete_email`) over the Model Context Protocol (MCP) using **stdio**, **HTTP**, or **HTTPS** (`streamable-http`).
+
+### Stdio Transport (Default)
+```bash
+./mcp_server.py
+```
+
+Example `mcp_config.json` entry:
+```json
+{
+  "mcpServers": {
+    "yahoo_email": {
+      "command": "/usr/bin/python3",
+      "args": ["/home/jon2allen/github/yahoo_email/mcp_server.py"]
+    }
+  }
+}
+```
+
+### HTTPS Transport
+Requires an SSL certificate and private key:
+```bash
+./mcp_server.py --transport https --host 0.0.0.0 --port 8443 \
+  --ssl-certfile /path/to/cert.pem --ssl-keyfile /path/to/key.pem
+```
+
+Example `mcp_config.json` entry:
+```json
+{
+  "mcpServers": {
+    "yahoo_email": {
+      "url": "https://your-host:8443/mcp"
+    }
+  }
+}
+```
