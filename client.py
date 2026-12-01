@@ -158,6 +158,12 @@ def sync_folder(mail, folder_name, days=None):
     deleted_uids = local_uids - server_uids
     new_uids = sorted(list(server_uids - local_uids))
 
+    print(f"--- Folder: {folder_name} ---")
+    print(f"  Server total:  {len(server_uids):,}")
+    print(f"  Local cached:  {len(local_uids):,}")
+    print(f"  New to fetch:  {len(new_uids):,}")
+    print(f"  To remove:     {len(deleted_uids):,}")
+
     # Clean up deleted UIDs
     if deleted_uids:
         logging.info("Deleting %d removed emails from database", len(deleted_uids))

@@ -28,13 +28,13 @@ An offline-first, highly resilient Command Line Interface (CLI) client for Yahoo
 2. **Create Credentials File**: Create a `yahoo.txt` file in the same directory containing:
    - Line 1: Your Yahoo email address
    - Line 2: Your Yahoo App Password (generate this under Yahoo Account Info -> Security)
-   - Line 3: Yahoo IMAP server address (`imap.mail.yahoo.com`)
+   - Line 3: Yahoo IMAP server address (`export.imap.mail.yahoo.com`)
 
 Example `yahoo.txt`:
 ```text
 yourname@yahoo.com
 your-app-password-here
-imap.mail.yahoo.com
+export.imap.mail.yahoo.com
 ```
 
 3. **Initialize Database**:
