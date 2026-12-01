@@ -182,6 +182,24 @@ def sync_folder(mail, folder_name, days=None):
     logging.info("Sync complete for folder: %s", folder_name)
     return True
 
+def decode_mime_header(value, default="N/A"):
+    if value is None:
+        return default
+    try:
+        decoded_parts = decode_header(value)
+        parts = []
+        for part, charset in decoded_parts:
+            if isinstance(part, bytes):
+                try:
+                    parts.append(part.decode(charset or 'utf-8', errors='replace'))
+                except (LookupError, UnicodeDecodeError):
+                    parts.append(part.decode('utf-8', errors='replace'))
+            else:
+                parts.append(str(part))
+        return "".join(parts).replace('\n', ' ').replace('\r', ' ')
+    except Exception:
+        return str(value).replace('\n', ' ').replace('\r', ' ')
+
 def fetch_and_save_metadata(mail, folder_name, uids):
     if folder_name.upper() == 'INBOX':
         folder_name = 'INBOX'
@@ -210,40 +228,19 @@ def fetch_and_save_metadata(mail, folder_name, uids):
                 
                 msg = email.message_from_bytes(header_bytes)
                 
-                sender = msg.get("From", "N/A")
-                try:
-                    decoded_sender = decode_header(sender)
-                    sender_parts = []
-                    for part, charset in decoded_sender:
-                        if isinstance(part, bytes):
-                            sender_parts.append(part.decode(charset if charset else 'utf-8', errors='replace'))
-                        else:
-                            sender_parts.append(part)
-                    sender = "".join(sender_parts).replace('\n', ' ').replace('\r', ' ')
-                except Exception:
-                    pass
-                    
-                subject = msg.get("Subject", "N/A")
-                try:
-                    decoded_subject = decode_header(subject)
-                    subject_parts = []
-                    for part, charset in decoded_subject:
-                        if isinstance(part, bytes):
-                            subject_parts.append(part.decode(charset if charset else 'utf-8', errors='replace'))
-                        else:
-                            subject_parts.append(part)
-                    subject = "".join(subject_parts).replace('\n', ' ').replace('\r', ' ')
-                except Exception:
-                    pass
-                    
-                send_date = msg.get("Date", "N/A")
+                sender = decode_mime_header(msg.get("From"), default="N/A")
+                subject = decode_mime_header(msg.get("Subject"), default="N/A")
+                
+                raw_date = msg.get("Date")
+                send_date = str(raw_date) if raw_date is not None else "N/A"
                 try:
                     dt = parsedate_to_datetime(send_date)
                     send_date = dt.strftime("%Y-%m-%d %H:%M:%S")
                 except Exception:
                     pass
                     
-                msg_id = msg.get("Message-ID", "")
+                raw_msg_id = msg.get("Message-ID")
+                msg_id = str(raw_msg_id) if raw_msg_id is not None else ""
                 
                 emails_to_insert.append({
                     'uid': uid,
