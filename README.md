@@ -37,6 +37,13 @@ your-app-password-here
 export.imap.mail.yahoo.com
 ```
 
+> **Note (Yahoo IMAP Folder Limits):**
+> - Standard `imap.mail.yahoo.com` caps each folder at the most recent **10,000** messages.
+> - `export.imap.mail.yahoo.com` raises this cap to the most recent **100,000** messages per folder.
+> - If a folder exceeds 100,000 emails, older messages beyond the cap will not be returned by IMAP. To sync them, move older emails into subfolders (e.g., by year) in Yahoo Webmail so each folder stays under 100,000 messages.
+>
+> References: [GoldFynch](https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQECkn16STQEZE91QYZbBergWHTZPkSX4ZPECL4isPUtBacDX2ccCGCD7PwUiZRU1LsPc6ARseoko7UnICsafLzdy7QJIK5WW9Su-dQdgFEIRBIR_7v6MeGxikNJpQOMjpf0EbqLDrd-TjZIXuSO1BUMDfCkgRZKmD00Bieo_NyljLajI49llOp6N3CTmgqO2b91l2XFXuOM5q61oLo3ax7Led_E-C18i0U8C5a-0uMdPmDyfj2qyKIPhadNU1Eu-hvsaivHTjWnnogJ9A==) | [Mozilla Support](https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQE-CBB_iWDneNjw09-oduyKsO1d6nMR75MFYk25X5v97I1K82xzb2_TytcweHD94J3WNcwvjANimVqQkJYaIAtWKH4WEXb8ShM2SJVc4NbYAvaOx8Nt4xkw5xVJcqMVgN1_Mg99iNa6UuvjQwQa) | [Stack Overflow](https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQFFJeY7GpjAqY5Lgt6zQnCCJdcc2E0Y1A3iMWYZq4OTPfo61ujIh-GUYjCah4girjdWTpWIFFS5srfTwP87irOrRJWFRgML0-PVnlLoW3Fp84yw9rgeKgow4BPezPJuyv6lAxT_986VcibJnEPx3X1usnyKO0tRgnGRVgjZ6qDbRliydVSirbuTzMC7bjoTC37M7SPkInCbRd9O30w3yvYLS3N7KB3kniY-Cc1miX1SyQw=)
+
 3. **Initialize Database**:
    ```bash
    ./yahoo_email_cli.py init
