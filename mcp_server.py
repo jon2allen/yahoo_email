@@ -42,26 +42,65 @@ def sync_emails(
         return f"Synced folder '{target}' (days={days})"
 
 
+def _format_compact_emails(rows: list[dict], total: int, offset: int) -> str:
+    if not rows:
+        return f"Total: {total} (showing 0)"
+    start = offset + 1
+    end = offset + len(rows)
+    lines = [f"Total: {total} (showing {start}-{end})"]
+    for r in rows:
+        lines.append(f"{r['uid']} | {r.get('date', '')} | {r.get('sender', '')} | {r.get('subject', '')}")
+    return "\n".join(lines)
+
+
 @mcp.tool()
 def list_emails(
     folder: str = "INBOX",
     limit: int = 20,
+    offset: int = 0,
     unread_only: bool = False,
-) -> list[dict]:
-    """List cached emails from the local database."""
+    since: Optional[str] = None,
+    before: Optional[str] = None,
+    from_domain: Optional[str] = None,
+) -> str:
+    """List cached emails from the local database (newest first, compact format)."""
     database.init_db()
-    return database.list_emails(folder=folder, limit=limit, unread_only=unread_only)
+    rows, total = database.list_emails(
+        folder_name=folder,
+        limit=limit,
+        offset=offset,
+        unread_only=unread_only,
+        since=since,
+        before=before,
+        from_domain=from_domain,
+        return_total=True,
+    )
+    return _format_compact_emails(rows, total, offset)
 
 
 @mcp.tool()
 def search_emails(
-    query: str,
+    query: str = "",
     folder: Optional[str] = None,
     limit: int = 20,
-) -> list[dict]:
-    """Search cached emails in the local database."""
+    offset: int = 0,
+    since: Optional[str] = None,
+    before: Optional[str] = None,
+    from_domain: Optional[str] = None,
+) -> str:
+    """Search cached emails in the local database (newest first, compact format)."""
     database.init_db()
-    return database.search_emails(query=query, folder=folder, limit=limit)
+    rows, total = database.search_emails(
+        search_query=query,
+        folder_name=folder,
+        limit=limit,
+        offset=offset,
+        since=since,
+        before=before,
+        from_domain=from_domain,
+        return_total=True,
+    )
+    return _format_compact_emails(rows, total, offset)
 
 
 @mcp.tool()
@@ -88,7 +127,7 @@ def mark_email(uid: str, read: bool = True) -> str:
     if not email_data:
         return f"Email UID {uid} not found locally."
     with client.IMAPConnectionManager() as mail:
-        client.mark_email(mail, email_data["folder"], uid, read=read)
+        client.mark_email_seen(mail, email_data["folder"], uid, seen=read)
     return f"Marked UID {uid} as {'read' if read else 'unread'}."
 
 
@@ -119,6 +158,72 @@ def delete_email(uid: str) -> str:
     with client.IMAPConnectionManager() as mail:
         client.delete_email(mail, email_data["folder"], uid)
     return f"Deleted UID {uid}."
+
+
+@mcp.tool()
+def bulk_delete_emails(uids: list[int]) -> str:
+    """Delete multiple emails by UID (moves to Trash; permanent delete requires --allow-permanent-delete)."""
+    database.init_db()
+    deleted = 0
+    skipped = 0
+    failed = 0
+    lines = []
+
+    with client.IMAPConnectionManager() as mail:
+        for uid in uids:
+            email_data = database.get_email(uid)
+            if not email_data:
+                failed += 1
+                lines.append(f"{uid} | failed | not found")
+                continue
+            if email_data["folder"].lower() in TRASH_NAMES and not ALLOW_PERMANENT_DELETE:
+                skipped += 1
+                lines.append(f"{uid} | skipped | already in '{email_data['folder']}'")
+                continue
+            try:
+                if client.delete_email(mail, email_data["folder"], uid):
+                    deleted += 1
+                    lines.append(f"{uid} | deleted")
+                else:
+                    failed += 1
+                    lines.append(f"{uid} | failed | IMAP delete returned False")
+            except Exception as e:
+                failed += 1
+                lines.append(f"{uid} | failed | {e}")
+
+    summary = f"Summary: {deleted} deleted, {skipped} skipped, {failed} failed"
+    return "\n".join([summary] + lines)
+
+
+@mcp.tool()
+def bulk_move_emails(uids: list[int], target_folder: str) -> dict:
+    """Move multiple emails by UID to another folder."""
+    database.init_db()
+    moved = []
+    not_found = []
+    errors = []
+
+    with client.IMAPConnectionManager() as mail:
+        for uid in uids:
+            email_data = database.get_email(uid)
+            if not email_data:
+                not_found.append(uid)
+                continue
+            try:
+                if client.move_email(mail, email_data["folder"], uid, target_folder):
+                    moved.append(uid)
+                else:
+                    errors.append({"uid": uid, "error": "IMAP move returned False"})
+            except Exception as e:
+                errors.append({"uid": uid, "error": str(e)})
+
+    return {
+        "moved_count": len(moved),
+        "target_folder": target_folder,
+        "moved": moved,
+        "not_found": not_found,
+        "errors": errors,
+    }
 
 
 def main() -> None:

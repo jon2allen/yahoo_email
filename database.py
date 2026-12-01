@@ -144,41 +144,72 @@ def get_email(uid):
         row = cursor.fetchone()
         return dict(row) if row else None
 
-def list_emails(folder_name=None, limit=50, offset=0):
-    query = "SELECT uid, sender, subject, date, size, seen FROM emails"
+def _build_filter_clauses(folder_name=None, unread_only=False, since=None, before=None, from_domain=None):
+    clauses = ["1=1"]
     params = []
     if folder_name:
-        query += " WHERE folder = ?"
+        clauses.append("folder = ?")
         params.append(folder_name)
-    query += " ORDER BY uid DESC LIMIT ? OFFSET ?"
-    params.extend([limit, offset])
-    
+    if unread_only:
+        clauses.append("seen = 0")
+    if since:
+        clauses.append("date >= ?")
+        params.append(since)
+    if before:
+        clauses.append("date <= ?")
+        params.append(before)
+    if from_domain:
+        clauses.append("sender LIKE ?")
+        params.append(f"%@{from_domain.lstrip('@')}%")
+    return clauses, params
+
+def list_emails(folder_name=None, limit=50, offset=0, unread_only=False, since=None, before=None, from_domain=None, return_total=False):
+    clauses, params = _build_filter_clauses(
+        folder_name=folder_name,
+        unread_only=unread_only,
+        since=since,
+        before=before,
+        from_domain=from_domain,
+    )
+    where_sql = " AND ".join(clauses)
+
     with get_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute(query, params)
-        return [dict(row) for row in cursor.fetchall()]
+        total = None
+        if return_total:
+            cursor.execute(f"SELECT COUNT(*) FROM emails WHERE {where_sql}", params)
+            total = cursor.fetchone()[0]
 
-def search_emails(search_query, folder_name=None, limit=50, offset=0):
-    words = search_query.split()
-    query = "SELECT uid, sender, subject, date, size, seen FROM emails WHERE 1=1"
-    params = []
-    
-    if folder_name:
-        query += " AND folder = ?"
-        params.append(folder_name)
-        
-    for word in words:
-        query += " AND (sender LIKE ? OR subject LIKE ? OR body_text LIKE ?)"
+        query = f"SELECT uid, sender, subject, date, size, seen FROM emails WHERE {where_sql} ORDER BY date DESC, uid DESC LIMIT ? OFFSET ?"
+        cursor.execute(query, params + [limit, offset])
+        rows = [dict(row) for row in cursor.fetchall()]
+        return (rows, total) if return_total else rows
+
+def search_emails(search_query="", folder_name=None, limit=50, offset=0, since=None, before=None, from_domain=None, return_total=False):
+    clauses, params = _build_filter_clauses(
+        folder_name=folder_name,
+        since=since,
+        before=before,
+        from_domain=from_domain,
+    )
+    for word in (search_query or "").split():
+        clauses.append("(sender LIKE ? OR subject LIKE ? OR body_text LIKE ?)")
         wildcard_word = f"%{word}%"
         params.extend([wildcard_word, wildcard_word, wildcard_word])
-        
-    query += " ORDER BY uid DESC LIMIT ? OFFSET ?"
-    params.extend([limit, offset])
-    
+
+    where_sql = " AND ".join(clauses)
+
     with get_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute(query, params)
-        return [dict(row) for row in cursor.fetchall()]
+        total = None
+        if return_total:
+            cursor.execute(f"SELECT COUNT(*) FROM emails WHERE {where_sql}", params)
+            total = cursor.fetchone()[0]
+
+        query = f"SELECT uid, sender, subject, date, size, seen FROM emails WHERE {where_sql} ORDER BY date DESC, uid DESC LIMIT ? OFFSET ?"
+        cursor.execute(query, params + [limit, offset])
+        rows = [dict(row) for row in cursor.fetchall()]
+        return (rows, total) if return_total else rows
 
 def insert_attachments(email_uid, folder, sender, attachments_data):
     if not attachments_data:
