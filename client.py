@@ -466,3 +466,35 @@ def extract_attachments_from_message(msg, email_uid, folder, sender, output_base
         process_part(msg)
         
     return attachments
+
+
+def bulk_move_emails(mail, source_folder, uids, destination_folder, batch_size=100):
+    """Move a list of UIDs from source_folder to destination_folder in IMAP batches."""
+    if source_folder.upper() == 'INBOX':
+        source_folder = 'INBOX'
+    if destination_folder.upper() == 'INBOX':
+        destination_folder = 'INBOX'
+
+    status, _ = mail.select(source_folder)
+    if status != 'OK':
+        return 0
+
+    moved = 0
+    uid_list = [str(u) for u in uids]
+    for i in range(0, len(uid_list), batch_size):
+        chunk = uid_list[i:i + batch_size]
+        uid_set = ','.join(chunk)
+        status, _ = mail.uid('move', uid_set, destination_folder)
+        if status == 'OK':
+            with database.get_connection() as conn:
+                placeholders = ','.join('?' for _ in chunk)
+                conn.execute(
+                    f"UPDATE emails SET folder = ? WHERE uid IN ({placeholders})",
+                    [destination_folder] + chunk,
+                )
+                conn.commit()
+            moved += len(chunk)
+            print(f"  Moved {moved}/{len(uid_list)}...")
+        else:
+            logging.error("Bulk move failed on batch starting at %d: %s", i, status)
+    return moved

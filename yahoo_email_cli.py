@@ -251,6 +251,14 @@ def main():
     move_parser = subparsers.add_parser("move", help="Move email to another folder")
     move_parser.add_argument("uid", type=int, help="UID of the email")
     move_parser.add_argument("destination", help="Name of the target folder")
+
+    bulk_move_parser = subparsers.add_parser("bulk-move", help="Bulk move emails matching a SQL WHERE clause")
+    bulk_move_parser.add_argument("--folder", "-f", default="INBOX", help="Source folder (default: INBOX)")
+    bulk_move_parser.add_argument("--to", dest="destination", required=True, help="Destination folder")
+    bulk_move_parser.add_argument("--where", required=True, help="SQL WHERE clause (e.g. \"date < '2023-01-01'\")")
+    bulk_move_parser.add_argument("--dry-run", action="store_true", help="Preview matching count and sample without moving")
+    bulk_move_parser.add_argument("--batch", action="store_true", help="Process all matches in chunks of 9,000 instead of capping at 9,000")
+    bulk_move_parser.add_argument("--yes", "-y", action="store_true", help="Skip confirmation prompt")
     
     delete_parser = subparsers.add_parser("delete", help="Delete email")
     delete_parser.add_argument("uid", type=int, help="UID of the email")
@@ -288,6 +296,39 @@ def main():
         mark_cmd(args.uid, args.status)
     elif args.command == "move":
         move_cmd(args.uid, args.destination)
+    elif args.command == "bulk-move":
+        database.init_db()
+        try:
+            matches = database.query_emails_where(args.folder, args.where)
+        except Exception as e:
+            print(f"Query error: {e}")
+            sys.exit(1)
+        print(f"Matched {len(matches):,} email(s) in '{args.folder}' -> '{args.destination}'.")
+        if not matches:
+            sys.exit(0)
+        cap = 9000
+        if len(matches) > cap and not args.batch:
+            print(f"Capping to {cap:,} email(s) for this run (use --batch to process all {len(matches):,} in {cap:,}-email chunks).")
+            matches = matches[:cap]
+        print(f"  Oldest: {matches[0]['date']} | {matches[0]['sender']} | {matches[0]['subject']}")
+        print(f"  Newest: {matches[-1]['date']} | {matches[-1]['sender']} | {matches[-1]['subject']}")
+        if args.dry_run:
+            sys.exit(0)
+        if not args.yes:
+            confirm = input(f"Move {len(matches):,} email(s) to '{args.destination}'? [y/N] ").strip().lower()
+            if confirm != "y":
+                print("Aborted.")
+                sys.exit(0)
+        total_moved = 0
+        total_chunks = (len(matches) + cap - 1) // cap
+        with client.IMAPConnectionManager() as mail:
+            for idx in range(0, len(matches), cap):
+                chunk = matches[idx:idx + cap]
+                chunk_num = idx // cap + 1
+                if total_chunks > 1:
+                    print(f"Batch {chunk_num}/{total_chunks}: moving {len(chunk):,} email(s)...")
+                total_moved += client.bulk_move_emails(mail, args.folder, [m["uid"] for m in chunk], args.destination)
+        print(f"Done. Moved {total_moved:,} email(s) to '{args.destination}'.")
     elif args.command == "delete":
         delete_cmd(args.uid)
     elif args.command == "folders":
