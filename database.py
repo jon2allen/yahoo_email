@@ -57,6 +57,28 @@ def init_db():
             size INTEGER
         )
         """)
+        try:
+            conn.execute("ALTER TABLE folders ADD COLUMN last_synced_at TEXT")
+        except sqlite3.OperationalError:
+            pass
+
+        conn.execute("""
+        CREATE TABLE IF NOT EXISTS jobs (
+            id TEXT PRIMARY KEY,
+            type TEXT,
+            status TEXT,
+            total INTEGER DEFAULT 0,
+            processed INTEGER DEFAULT 0,
+            succeeded INTEGER DEFAULT 0,
+            skipped INTEGER DEFAULT 0,
+            failed INTEGER DEFAULT 0,
+            current_item TEXT,
+            lines TEXT,
+            error TEXT,
+            started_at REAL,
+            finished_at REAL
+        )
+        """)
         conn.commit()
 
 def get_folder_uid_validity(folder_name):
@@ -242,6 +264,57 @@ def mark_emails_vector_indexed(uids):
             placeholders = ','.join('?' for _ in chunk)
             conn.execute(f"UPDATE emails SET vector_indexed = 1 WHERE uid IN ({placeholders})", chunk)
         conn.commit()
+
+def update_folder_last_synced(folder_name, timestamp_str):
+    with get_connection() as conn:
+        conn.execute("UPDATE folders SET last_synced_at = ? WHERE name = ?", (timestamp_str, folder_name))
+        conn.commit()
+
+def get_folder_last_synced(folder_name=None):
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        if folder_name:
+            cursor.execute("SELECT last_synced_at FROM folders WHERE name = ?", (folder_name,))
+            row = cursor.fetchone()
+            return row['last_synced_at'] if row else None
+        cursor.execute("SELECT MAX(last_synced_at) as last_synced_at FROM folders")
+        row = cursor.fetchone()
+        return row['last_synced_at'] if row else None
+
+def create_job(job_id, job_type, total, started_at, max_jobs=100):
+    with get_connection() as conn:
+        conn.execute("""
+        INSERT INTO jobs (id, type, status, total, processed, succeeded, skipped, failed, current_item, lines, error, started_at, finished_at)
+        VALUES (?, ?, 'running', ?, 0, 0, 0, 0, NULL, '', NULL, ?, NULL)
+        """, (job_id, job_type, total, started_at))
+        conn.execute("""
+        DELETE FROM jobs WHERE id NOT IN (
+            SELECT id FROM jobs ORDER BY started_at DESC LIMIT ?
+        )
+        """, (max_jobs,))
+        conn.commit()
+
+def update_job(job_id, **fields):
+    if not fields:
+        return
+    cols = ", ".join(f"{k} = ?" for k in fields)
+    vals = list(fields.values()) + [job_id]
+    with get_connection() as conn:
+        conn.execute(f"UPDATE jobs SET {cols} WHERE id = ?", vals)
+        conn.commit()
+
+def get_job(job_id):
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM jobs WHERE id = ?", (job_id,))
+        row = cursor.fetchone()
+        return dict(row) if row else None
+
+def list_jobs(limit=20):
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM jobs ORDER BY started_at DESC LIMIT ?", (limit,))
+        return [dict(row) for row in cursor.fetchall()]
 
 
 def query_emails_where(folder, where_clause):

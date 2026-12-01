@@ -179,6 +179,8 @@ def sync_folder(mail, folder_name, days=None):
             # Periodic Keep-Alive
             mail.noop()
 
+    import datetime
+    database.update_folder_last_synced(folder_name, datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
     logging.info("Sync complete for folder: %s", folder_name)
     return True
 
@@ -322,7 +324,17 @@ def mark_email_seen(mail, folder_name, uid, seen=True):
     if status == 'OK':
         database.update_email_seen(uid, seen)
         return True
+    _set_last_error(f"copy to '{destination_folder}' failed: {status} {data}")
     return False
+
+_last_error_local = None
+
+def _set_last_error(msg):
+    global _last_error_local
+    _last_error_local = msg
+
+def get_last_error():
+    return _last_error_local
 
 def move_email(mail, source_folder, uid, destination_folder):
     if source_folder.upper() == 'INBOX':
@@ -330,8 +342,10 @@ def move_email(mail, source_folder, uid, destination_folder):
     if destination_folder.upper() == 'INBOX':
         destination_folder = 'INBOX'
         
-    status, _ = mail.select(source_folder)
+    _set_last_error(None)
+    status, data = mail.select(source_folder)
     if status != 'OK':
+        _set_last_error(f"select('{source_folder}') failed: {status} {data}")
         return False
         
     # Try using modern MOVE command
@@ -355,6 +369,7 @@ def move_email(mail, source_folder, uid, destination_folder):
             conn.execute("UPDATE emails SET folder = ? WHERE uid = ?", (destination_folder, uid))
             conn.commit()
         return True
+    _set_last_error(f"copy to '{destination_folder}' failed: {status} {data}")
     return False
 
 def delete_email(mail, folder_name, uid):
@@ -381,6 +396,7 @@ def delete_email(mail, folder_name, uid):
                 conn.execute("DELETE FROM emails WHERE uid = ?", (uid,))
                 conn.commit()
             return True
+    _set_last_error(f"copy to '{destination_folder}' failed: {status} {data}")
     return False
 
 def sanitize_filename(filename):

@@ -2,7 +2,11 @@
 """MCP server for Yahoo Email (supports stdio and HTTP/HTTPS streamable-http)."""
 
 import argparse
+from collections import OrderedDict
 import os
+import threading
+import time
+import uuid
 from typing import Optional
 
 from mcp.server.fastmcp import FastMCP
@@ -14,6 +18,58 @@ import database
 mcp = FastMCP("yahoo_email")
 ALLOW_PERMANENT_DELETE = False
 TRASH_NAMES = {"trash", "deleted", "deleted items", "bin"}
+
+MAX_JOBS = 100
+
+
+def _create_job(job_type: str, total: int) -> str:
+    job_id = uuid.uuid4().hex[:8]
+    database.create_job(job_id, job_type, total, time.time(), max_jobs=MAX_JOBS)
+    return job_id
+
+
+@mcp.tool()
+def list_jobs(limit: int = 20) -> str:
+    """List recent background jobs (persisted in SQLite, up to 100 kept)."""
+    database.init_db()
+    jobs = database.list_jobs(limit=limit)
+    if not jobs:
+        return "No jobs found."
+    lines = []
+    for j in jobs:
+        elapsed = round((j["finished_at"] or time.time()) - j["started_at"], 1)
+        lines.append(
+            f"{j['id']} | {j['type']} | {j['status']} | "
+            f"{j['processed']}/{j['total']} ({j['succeeded']} ok, {j['skipped']} skip, {j['failed']} fail) | {elapsed}s"
+        )
+    return "\n".join(lines)
+
+
+@mcp.tool()
+def get_job_status(job_id: str) -> str:
+    """Check the status and progress of a background job. Poll every ~30s for bulk delete/move (longer for large batches) or ~3m for sync_emails."""
+    database.init_db()
+    job = database.get_job(job_id)
+    if not job:
+        return f"Job '{job_id}' not found."
+    elapsed = round((job["finished_at"] or time.time()) - job["started_at"], 1)
+    eta_str = ""
+    if job["status"] == "running" and job["processed"] > 0 and job["total"] > job["processed"]:
+        rate = elapsed / job["processed"]
+        eta_sec = round(rate * (job["total"] - job["processed"]), 1)
+        eta_str = f" | ETA: ~{eta_sec}s"
+    current_str = f" | current: {job['current_item']}" if job.get("current_item") and job["status"] == "running" else ""
+    header = (
+        f"Job {job['id']} ({job['type']}): {job['status']} | "
+        f"{job['processed']}/{job['total']} processed | "
+        f"{job['succeeded']} succeeded, {job['skipped']} skipped, {job['failed']} failed | "
+        f"{elapsed}s{eta_str}{current_str}"
+    )
+    if job["error"]:
+        header += f"\nError: {job['error']}"
+    if job["status"] == "running":
+        return header
+    return "\n".join([header] + (job["lines"].splitlines() if job["lines"] else []))
 
 
 @mcp.tool()
@@ -29,25 +85,49 @@ def sync_emails(
     all_folders: bool = False,
     days: Optional[int] = None,
 ) -> str:
-    """Synchronize local SQLite database with Yahoo Mail server."""
+    """Start a background job to sync local SQLite DB with Yahoo Mail.
+    Defaults to a single folder (INBOX, all_folders=False). Set days=N for fast incremental sync of the last N days.
+    Poll progress with get_job_status(job_id)."""
     database.init_db()
-    with client.IMAPConnectionManager() as mail:
-        if all_folders:
-            folders = client.list_folders(mail)
-            for f in folders:
-                client.sync_folder(mail, f, days=days)
-            return f"Synced {len(folders)} folders: {', '.join(folders)}"
-        target = "INBOX" if folder.upper() == "INBOX" else folder
-        client.sync_folder(mail, target, days=days)
-        return f"Synced folder '{target}' (days={days})"
+    job_id = _create_job("sync_emails", 1)
+
+    def _run() -> None:
+        lines = []
+        processed = succeeded = 0
+        try:
+            with client.IMAPConnectionManager() as mail:
+                if all_folders:
+                    folders = client.list_folders(mail)
+                    database.update_job(job_id, total=len(folders))
+                    for f in folders:
+                        database.update_job(job_id, current_item=f)
+                        client.sync_folder(mail, f, days=days)
+                        processed += 1
+                        succeeded += 1
+                        lines.append(f"{f} | synced (days={days})")
+                        database.update_job(job_id, processed=processed, succeeded=succeeded, lines="\n".join(lines))
+                else:
+                    target = "INBOX" if folder.upper() == "INBOX" else folder
+                    database.update_job(job_id, current_item=target)
+                    client.sync_folder(mail, target, days=days)
+                    lines.append(f"{target} | synced (days={days})")
+                    database.update_job(job_id, processed=1, succeeded=1, lines="\n".join(lines))
+            database.update_job(job_id, status="completed", current_item=None, finished_at=time.time())
+        except Exception as e:
+            database.update_job(job_id, status="failed", error=str(e), current_item=None, finished_at=time.time())
+
+    threading.Thread(target=_run, daemon=True).start()
+    target_desc = "all folders" if all_folders else ("INBOX" if folder.upper() == "INBOX" else folder)
+    return f"Started sync_emails job '{job_id}' for {target_desc} (days={days}). Poll with get_job_status(job_id='{job_id}') every ~3 minutes."
 
 
-def _format_compact_emails(rows: list[dict], total: int, offset: int) -> str:
+def _format_compact_emails(rows: list[dict], total: int, offset: int, folder: Optional[str] = None) -> str:
+    last_synced = database.get_folder_last_synced(folder) or "unknown"
     if not rows:
-        return f"Total: {total} (showing 0)"
+        return f"Total: {total} (showing 0) | Last synced: {last_synced}"
     start = offset + 1
     end = offset + len(rows)
-    lines = [f"Total: {total} (showing {start}-{end})"]
+    lines = [f"Total: {total} (showing {start}-{end}) | Last synced: {last_synced}"]
     for r in rows:
         lines.append(f"{r['uid']} | {r.get('date', '')} | {r.get('sender', '')} | {r.get('subject', '')}")
     return "\n".join(lines)
@@ -75,7 +155,7 @@ def list_emails(
         from_domain=from_domain,
         return_total=True,
     )
-    return _format_compact_emails(rows, total, offset)
+    return _format_compact_emails(rows, total, offset, folder=folder)
 
 
 @mcp.tool()
@@ -100,7 +180,7 @@ def search_emails(
         from_domain=from_domain,
         return_total=True,
     )
-    return _format_compact_emails(rows, total, offset)
+    return _format_compact_emails(rows, total, offset, folder=folder)
 
 
 @mcp.tool()
@@ -162,68 +242,103 @@ def delete_email(uid: str) -> str:
 
 @mcp.tool()
 def bulk_delete_emails(uids: list[int]) -> str:
-    """Delete multiple emails by UID (moves to Trash; permanent delete requires --allow-permanent-delete)."""
+    """Start a background job to delete multiple emails by UID. Poll progress with get_job_status(job_id)."""
     database.init_db()
-    deleted = 0
-    skipped = 0
-    failed = 0
-    lines = []
+    job_id = _create_job("bulk_delete", len(uids))
 
-    with client.IMAPConnectionManager() as mail:
-        for uid in uids:
-            email_data = database.get_email(uid)
-            if not email_data:
-                failed += 1
-                lines.append(f"{uid} | failed | not found")
-                continue
-            if email_data["folder"].lower() in TRASH_NAMES and not ALLOW_PERMANENT_DELETE:
-                skipped += 1
-                lines.append(f"{uid} | skipped | already in '{email_data['folder']}'")
-                continue
-            try:
-                if client.delete_email(mail, email_data["folder"], uid):
-                    deleted += 1
-                    lines.append(f"{uid} | deleted")
-                else:
-                    failed += 1
-                    lines.append(f"{uid} | failed | IMAP delete returned False")
-            except Exception as e:
-                failed += 1
-                lines.append(f"{uid} | failed | {e}")
+    def _run() -> None:
+        lines = []
+        processed = succeeded = skipped = failed = 0
+        try:
+            with client.IMAPConnectionManager() as mail:
+                for uid in uids:
+                    database.update_job(job_id, current_item=f"UID {uid}")
+                    email_data = database.get_email(uid)
+                    if not email_data:
+                        processed += 1
+                        failed += 1
+                        lines.append(f"{uid} | failed | not found")
+                    elif email_data["folder"].lower() in TRASH_NAMES and not ALLOW_PERMANENT_DELETE:
+                        processed += 1
+                        skipped += 1
+                        lines.append(f"{uid} | skipped | already in '{email_data['folder']}'")
+                    else:
+                        try:
+                            if client.delete_email(mail, email_data["folder"], uid):
+                                processed += 1
+                                succeeded += 1
+                                lines.append(f"{uid} | deleted")
+                            else:
+                                processed += 1
+                                failed += 1
+                                reason = client.get_last_error() or "IMAP delete returned False"
+                                lines.append(f"{uid} | failed | {reason}")
+                        except Exception as e:
+                            processed += 1
+                            failed += 1
+                            lines.append(f"{uid} | failed | {e}")
+                    database.update_job(
+                        job_id,
+                        processed=processed,
+                        succeeded=succeeded,
+                        skipped=skipped,
+                        failed=failed,
+                        lines="\n".join(lines),
+                    )
+            database.update_job(job_id, status="completed", current_item=None, finished_at=time.time())
+        except Exception as e:
+            database.update_job(job_id, status="failed", error=str(e), current_item=None, finished_at=time.time())
 
-    summary = f"Summary: {deleted} deleted, {skipped} skipped, {failed} failed"
-    return "\n".join([summary] + lines)
+    threading.Thread(target=_run, daemon=True).start()
+    return f"Started bulk_delete job '{job_id}' for {len(uids)} emails. Poll with get_job_status(job_id='{job_id}') every ~30 seconds (longer for large batches)."
 
 
 @mcp.tool()
-def bulk_move_emails(uids: list[int], target_folder: str) -> dict:
-    """Move multiple emails by UID to another folder."""
+def bulk_move_emails(uids: list[int], target_folder: str) -> str:
+    """Start a background job to move multiple emails by UID to another folder. Poll progress with get_job_status(job_id)."""
     database.init_db()
-    moved = []
-    not_found = []
-    errors = []
+    job_id = _create_job(f"bulk_move -> {target_folder}", len(uids))
 
-    with client.IMAPConnectionManager() as mail:
-        for uid in uids:
-            email_data = database.get_email(uid)
-            if not email_data:
-                not_found.append(uid)
-                continue
-            try:
-                if client.move_email(mail, email_data["folder"], uid, target_folder):
-                    moved.append(uid)
-                else:
-                    errors.append({"uid": uid, "error": "IMAP move returned False"})
-            except Exception as e:
-                errors.append({"uid": uid, "error": str(e)})
+    def _run() -> None:
+        lines = []
+        processed = succeeded = failed = 0
+        try:
+            with client.IMAPConnectionManager() as mail:
+                for uid in uids:
+                    database.update_job(job_id, current_item=f"UID {uid}")
+                    email_data = database.get_email(uid)
+                    if not email_data:
+                        processed += 1
+                        failed += 1
+                        lines.append(f"{uid} | failed | not found")
+                    else:
+                        try:
+                            if client.move_email(mail, email_data["folder"], uid, target_folder):
+                                processed += 1
+                                succeeded += 1
+                                lines.append(f"{uid} | moved -> {target_folder}")
+                            else:
+                                processed += 1
+                                failed += 1
+                                reason = client.get_last_error() or "IMAP move returned False"
+                                lines.append(f"{uid} | failed | {reason}")
+                        except Exception as e:
+                            processed += 1
+                            failed += 1
+                            lines.append(f"{uid} | failed | {e}")
+                    database.update_job(
+                        job_id,
+                        processed=processed,
+                        succeeded=succeeded,
+                        failed=failed,
+                        lines="\n".join(lines),
+                    )
+            database.update_job(job_id, status="completed", current_item=None, finished_at=time.time())
+        except Exception as e:
+            database.update_job(job_id, status="failed", error=str(e), current_item=None, finished_at=time.time())
 
-    return {
-        "moved_count": len(moved),
-        "target_folder": target_folder,
-        "moved": moved,
-        "not_found": not_found,
-        "errors": errors,
-    }
+    threading.Thread(target=_run, daemon=True).start()
+    return f"Started bulk_move job '{job_id}' for {len(uids)} emails -> '{target_folder}'. Poll with get_job_status(job_id='{job_id}') every ~30 seconds (longer for large batches)."
 
 
 def main() -> None:
