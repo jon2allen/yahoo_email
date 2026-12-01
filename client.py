@@ -498,3 +498,11 @@ def bulk_move_emails(mail, source_folder, uids, destination_folder, batch_size=1
         else:
             logging.error("Bulk move failed on batch starting at %d: %s", i, status)
     return moved
+
+
+def create_folder(mail, folder_name):
+    """Create a new IMAP folder on the server."""
+    status, data = mail.create(folder_name)
+    if status == 'OK':
+        return True, f"Created folder '{folder_name}'."
+    return False, f"Failed to create folder '{folder_name}': {data}"

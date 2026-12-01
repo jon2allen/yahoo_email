@@ -264,6 +264,9 @@ def main():
     delete_parser.add_argument("uid", type=int, help="UID of the email")
     
     subparsers.add_parser("folders", help="List all folders on the Yahoo Mail server")
+
+    create_folder_parser = subparsers.add_parser("create-folder", help="Create a new folder on the Yahoo Mail server")
+    create_folder_parser.add_argument("name", help="Name of the folder to create")
     
     args = parser.parse_args()
     
@@ -333,6 +336,12 @@ def main():
         delete_cmd(args.uid)
     elif args.command == "folders":
         folders_cmd()
+    elif args.command == "create-folder":
+        with client.IMAPConnectionManager() as mail:
+            ok, msg = client.create_folder(mail, args.name)
+            print(msg)
+            if not ok:
+                sys.exit(1)
     else:
         parser.print_help()
 
