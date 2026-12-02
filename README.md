@@ -150,7 +150,26 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 
 ## MCP Server
 
-`mcp_server.py` exposes the Yahoo Email tools (`list_folders`, `sync_emails`, `list_emails`, `search_emails`, `view_email`, `mark_email`, `move_email`, `delete_email`) over the Model Context Protocol (MCP) using **stdio**, **HTTP**, or **HTTPS** (`streamable-http`).
+`mcp_server.py` exposes the Yahoo Email tools over the Model Context Protocol (MCP) using **stdio** (default), **HTTP**, or **HTTPS** (`streamable-http`).
+
+### Available MCP Tools
+
+| Tool | Description |
+| :--- | :--- |
+| `list_folders` | List all folders on the Yahoo Mail server. |
+| `db_info` | Show local SQLite database stats (path, size, folders with `UIDVALIDITY` & `Last synced`, read/unread/cached counts, per-folder counts & sizes). |
+| `sync_emails` | Start a background job to sync the local SQLite DB with Yahoo Mail (defaults to `INBOX`; supports `all_folders=True` and incremental `days=N`). Returns a `job_id` for polling. |
+| `list_emails` | List cached emails from the local DB (newest first, compact `uid \| date \| size \| read/unread \| sender \| subject` format) with `folder`, `limit`, `offset`, `unread_only`, `since`, `before`, `from_domain`, total count, and cache age. |
+| `search_emails` | Search cached emails using keyword/filter parameters (`query`, `folder`, `from_domain`, `since`, `before`, `limit`, `offset`) or pass a read-only `sql` (`SELECT`/`WITH`/`EXPLAIN`) query for aggregations/custom queries returning a pipe-delimited table. |
+| `view_email` | View full details and body of an email by `uid` (fetches from server if not cached or `force_remote=True`). |
+| `mark_email` | Mark an email as read (`read=True`) or unread (`read=False`). |
+| `move_email` | Move an email by `uid` to `target_folder`. |
+| `delete_email` | Delete an email by `uid` (moves to Trash; permanent delete requires `--allow-permanent-delete`). |
+| `bulk_delete_emails` | Start a background job to delete multiple emails by `uids` (reports already-in-Trash items as `skipped` and surfaces IMAP errors). Returns a `job_id` for polling. |
+| `bulk_move_emails` | Start a background job to move multiple emails by `uids` to `target_folder`. Returns a `job_id` for polling. |
+| `get_job_status` | Check status, progress, ETA, current item, and per-item results of a background job (`sync_emails`, `bulk_delete_emails`, `bulk_move_emails`). |
+| `list_jobs` | List recent background jobs (persisted in SQLite, up to 100 kept). |
+| `cancel_job` | Request clean cancellation of a running background job (marks status as `user_cancelled` in SQLite with the last successful operation). |
 
 ### Stdio Transport (Default)
 ```bash
