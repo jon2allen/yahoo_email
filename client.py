@@ -327,6 +327,44 @@ def mark_email_seen(mail, folder_name, uid, seen=True):
     _set_last_error(f"copy to '{destination_folder}' failed: {status} {data}")
     return False
 
+def move_emails_batch(mail, source_folder, uids, destination_folder):
+    if not uids:
+        return True
+    if source_folder.upper() == 'INBOX':
+        source_folder = 'INBOX'
+    if destination_folder.upper() == 'INBOX':
+        destination_folder = 'INBOX'
+
+    _set_last_error(None)
+    status, data = mail.select(source_folder)
+    if status != 'OK':
+        _set_last_error(f"select('{source_folder}') failed: {status} {data}")
+        return False
+
+    uids_str = ','.join(str(u) for u in uids)
+    try:
+        status, data = mail.uid('move', uids_str, destination_folder)
+        if status == 'OK':
+            with database.get_connection() as conn:
+                placeholders = ','.join('?' for _ in uids)
+                conn.execute(f"UPDATE emails SET folder = ? WHERE uid IN ({placeholders})", [destination_folder] + list(uids))
+                conn.commit()
+            return True
+    except Exception:
+        pass
+
+    status, data = mail.uid('copy', uids_str, destination_folder)
+    if status == 'OK':
+        mail.uid('store', uids_str, '+FLAGS', '\\Deleted')
+        mail.uid('expunge')
+        with database.get_connection() as conn:
+            placeholders = ','.join('?' for _ in uids)
+            conn.execute(f"UPDATE emails SET folder = ? WHERE uid IN ({placeholders})", [destination_folder] + list(uids))
+            conn.commit()
+        return True
+    _set_last_error(f"batch copy to '{destination_folder}' failed: {status} {data}")
+    return False
+
 _last_error_local = None
 
 def _set_last_error(msg):
@@ -372,6 +410,44 @@ def move_email(mail, source_folder, uid, destination_folder):
     _set_last_error(f"copy to '{destination_folder}' failed: {status} {data}")
     return False
 
+def move_emails_batch(mail, source_folder, uids, destination_folder):
+    if not uids:
+        return True
+    if source_folder.upper() == 'INBOX':
+        source_folder = 'INBOX'
+    if destination_folder.upper() == 'INBOX':
+        destination_folder = 'INBOX'
+
+    _set_last_error(None)
+    status, data = mail.select(source_folder)
+    if status != 'OK':
+        _set_last_error(f"select('{source_folder}') failed: {status} {data}")
+        return False
+
+    uids_str = ','.join(str(u) for u in uids)
+    try:
+        status, data = mail.uid('move', uids_str, destination_folder)
+        if status == 'OK':
+            with database.get_connection() as conn:
+                placeholders = ','.join('?' for _ in uids)
+                conn.execute(f"UPDATE emails SET folder = ? WHERE uid IN ({placeholders})", [destination_folder] + list(uids))
+                conn.commit()
+            return True
+    except Exception:
+        pass
+
+    status, data = mail.uid('copy', uids_str, destination_folder)
+    if status == 'OK':
+        mail.uid('store', uids_str, '+FLAGS', '\\Deleted')
+        mail.uid('expunge')
+        with database.get_connection() as conn:
+            placeholders = ','.join('?' for _ in uids)
+            conn.execute(f"UPDATE emails SET folder = ? WHERE uid IN ({placeholders})", [destination_folder] + list(uids))
+            conn.commit()
+        return True
+    _set_last_error(f"batch copy to '{destination_folder}' failed: {status} {data}")
+    return False
+
 def delete_email(mail, folder_name, uid):
     if folder_name.upper() == 'INBOX':
         folder_name = 'INBOX'
@@ -397,6 +473,44 @@ def delete_email(mail, folder_name, uid):
                 conn.commit()
             return True
     _set_last_error(f"copy to '{destination_folder}' failed: {status} {data}")
+    return False
+
+def move_emails_batch(mail, source_folder, uids, destination_folder):
+    if not uids:
+        return True
+    if source_folder.upper() == 'INBOX':
+        source_folder = 'INBOX'
+    if destination_folder.upper() == 'INBOX':
+        destination_folder = 'INBOX'
+
+    _set_last_error(None)
+    status, data = mail.select(source_folder)
+    if status != 'OK':
+        _set_last_error(f"select('{source_folder}') failed: {status} {data}")
+        return False
+
+    uids_str = ','.join(str(u) for u in uids)
+    try:
+        status, data = mail.uid('move', uids_str, destination_folder)
+        if status == 'OK':
+            with database.get_connection() as conn:
+                placeholders = ','.join('?' for _ in uids)
+                conn.execute(f"UPDATE emails SET folder = ? WHERE uid IN ({placeholders})", [destination_folder] + list(uids))
+                conn.commit()
+            return True
+    except Exception:
+        pass
+
+    status, data = mail.uid('copy', uids_str, destination_folder)
+    if status == 'OK':
+        mail.uid('store', uids_str, '+FLAGS', '\\Deleted')
+        mail.uid('expunge')
+        with database.get_connection() as conn:
+            placeholders = ','.join('?' for _ in uids)
+            conn.execute(f"UPDATE emails SET folder = ? WHERE uid IN ({placeholders})", [destination_folder] + list(uids))
+            conn.commit()
+        return True
+    _set_last_error(f"batch copy to '{destination_folder}' failed: {status} {data}")
     return False
 
 def sanitize_filename(filename):

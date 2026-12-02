@@ -386,8 +386,11 @@ def delete_email(uid: str) -> str:
 @mcp.tool()
 def bulk_delete_emails(uids: list[int]) -> str:
     """Start a background job to delete multiple emails by UID. Poll progress with get_job_status(job_id)."""
+    if len(uids) > 9000:
+        return f"Not allowed: cannot bulk delete more than 9000 emails in a single call (got {len(uids)})."
     database.init_db()
     job_id = _create_job("bulk_delete", len(uids))
+    chunk_size = 100 if len(uids) > 1000 else 50
 
     def _run() -> None:
         lines = []
@@ -395,50 +398,122 @@ def bulk_delete_emails(uids: list[int]) -> str:
         last_success = "none"
         try:
             with client.IMAPConnectionManager() as mail:
-                for uid in uids:
-                    if _is_cancelled(job_id):
-                        database.update_job(
-                            job_id,
-                            status="user_cancelled",
-                            error=f"Cancelled by user after: {last_success}",
-                            current_item=None,
-                            finished_at=time.time(),
-                        )
-                        return
-                    database.update_job(job_id, current_item=f"UID {uid}")
-                    email_data = database.get_email(uid)
-                    if not email_data:
-                        processed += 1
-                        failed += 1
-                        lines.append(f"{uid} | failed | not found")
-                    elif email_data["folder"].lower() in TRASH_NAMES and not ALLOW_PERMANENT_DELETE:
-                        processed += 1
-                        skipped += 1
-                        lines.append(f"{uid} | skipped | already in '{email_data['folder']}'")
-                    else:
-                        try:
-                            if client.delete_email(mail, email_data["folder"], uid):
-                                processed += 1
-                                succeeded += 1
-                                last_success = f"UID {uid} deleted"
-                                lines.append(f"{uid} | deleted")
-                            else:
-                                processed += 1
-                                failed += 1
-                                reason = client.get_last_error() or "IMAP delete returned False"
-                                lines.append(f"{uid} | failed | {reason}")
-                        except Exception as e:
+                if len(uids) < 10:
+                    for uid in uids:
+                        if _is_cancelled(job_id):
+                            database.update_job(
+                                job_id,
+                                status="user_cancelled",
+                                error=f"Cancelled by user after: {last_success}",
+                                current_item=None,
+                                finished_at=time.time(),
+                            )
+                            return
+                        database.update_job(job_id, current_item=f"UID {uid}")
+                        email_data = database.get_email(uid)
+                        if not email_data:
                             processed += 1
                             failed += 1
-                            lines.append(f"{uid} | failed | {e}")
-                    database.update_job(
-                        job_id,
-                        processed=processed,
-                        succeeded=succeeded,
-                        skipped=skipped,
-                        failed=failed,
-                        lines="\n".join(lines),
-                    )
+                            lines.append(f"{uid} | failed | not found")
+                        elif email_data["folder"].lower() in TRASH_NAMES and not ALLOW_PERMANENT_DELETE:
+                            processed += 1
+                            skipped += 1
+                            lines.append(f"{uid} | skipped | already in '{email_data['folder']}'")
+                        else:
+                            try:
+                                if client.delete_email(mail, email_data["folder"], uid):
+                                    processed += 1
+                                    succeeded += 1
+                                    last_success = f"UID {uid} deleted"
+                                    lines.append(f"{uid} | deleted")
+                                else:
+                                    processed += 1
+                                    failed += 1
+                                    reason = client.get_last_error() or "IMAP delete returned False"
+                                    lines.append(f"{uid} | failed | {reason}")
+                            except Exception as e:
+                                processed += 1
+                                failed += 1
+                                lines.append(f"{uid} | failed | {e}")
+                        database.update_job(
+                            job_id,
+                            processed=processed,
+                            succeeded=succeeded,
+                            skipped=skipped,
+                            failed=failed,
+                            lines="\n".join(lines),
+                        )
+                else:
+                    trash_folder = None
+                    for f in client.list_folders(mail):
+                        if f.lower() in TRASH_NAMES:
+                            trash_folder = f
+                            break
+
+                    by_folder: dict[str, list[int]] = {}
+                    for uid in uids:
+                        email_data = database.get_email(uid)
+                        if not email_data:
+                            processed += 1
+                            failed += 1
+                            lines.append(f"{uid} | failed | not found")
+                        elif email_data["folder"].lower() in TRASH_NAMES and not ALLOW_PERMANENT_DELETE:
+                            processed += 1
+                            skipped += 1
+                            lines.append(f"{uid} | skipped | already in '{email_data['folder']}'")
+                        else:
+                            by_folder.setdefault(email_data["folder"], []).append(uid)
+
+                    if lines:
+                        database.update_job(
+                            job_id, processed=processed, skipped=skipped, failed=failed, lines="\n".join(lines)
+                        )
+
+                    for src_folder, folder_uids in by_folder.items():
+                        for i in range(0, len(folder_uids), chunk_size):
+                            if _is_cancelled(job_id):
+                                database.update_job(
+                                    job_id,
+                                    status="user_cancelled",
+                                    error=f"Cancelled by user after: {last_success}",
+                                    current_item=None,
+                                    finished_at=time.time(),
+                                )
+                                return
+                            chunk = folder_uids[i:i + chunk_size]
+                            database.update_job(job_id, current_item=f"{src_folder} ({len(chunk)} UIDs)")
+                            if trash_folder and src_folder != trash_folder:
+                                ok = client.move_emails_batch(mail, src_folder, chunk, trash_folder)
+                                if ok:
+                                    processed += len(chunk)
+                                    succeeded += len(chunk)
+                                    last_success = f"{len(chunk)} UIDs from {src_folder} -> {trash_folder}"
+                                    lines.extend(f"{u} | deleted" for u in chunk)
+                                else:
+                                    processed += len(chunk)
+                                    failed += len(chunk)
+                                    reason = client.get_last_error() or "IMAP batch delete failed"
+                                    lines.extend(f"{u} | failed | {reason}" for u in chunk)
+                            else:
+                                for u in chunk:
+                                    if client.delete_email(mail, src_folder, u):
+                                        processed += 1
+                                        succeeded += 1
+                                        last_success = f"UID {u} deleted"
+                                        lines.append(f"{u} | deleted")
+                                    else:
+                                        processed += 1
+                                        failed += 1
+                                        reason = client.get_last_error() or "IMAP delete returned False"
+                                        lines.append(f"{u} | failed | {reason}")
+                            database.update_job(
+                                job_id,
+                                processed=processed,
+                                succeeded=succeeded,
+                                skipped=skipped,
+                                failed=failed,
+                                lines="\n".join(lines),
+                            )
             database.update_job(job_id, status="completed", current_item=None, finished_at=time.time())
         except Exception as e:
             database.update_job(job_id, status="failed", error=str(e), current_item=None, finished_at=time.time())
@@ -452,8 +527,11 @@ def bulk_delete_emails(uids: list[int]) -> str:
 @mcp.tool()
 def bulk_move_emails(uids: list[int], target_folder: str) -> str:
     """Start a background job to move multiple emails by UID to another folder. Poll progress with get_job_status(job_id)."""
+    if len(uids) > 9000:
+        return f"Not allowed: cannot bulk move more than 9000 emails in a single call (got {len(uids)})."
     database.init_db()
     job_id = _create_job(f"bulk_move -> {target_folder}", len(uids))
+    chunk_size = 100 if len(uids) > 1000 else 50
 
     def _run() -> None:
         lines = []
@@ -461,45 +539,91 @@ def bulk_move_emails(uids: list[int], target_folder: str) -> str:
         last_success = "none"
         try:
             with client.IMAPConnectionManager() as mail:
-                for uid in uids:
-                    if _is_cancelled(job_id):
-                        database.update_job(
-                            job_id,
-                            status="user_cancelled",
-                            error=f"Cancelled by user after: {last_success}",
-                            current_item=None,
-                            finished_at=time.time(),
-                        )
-                        return
-                    database.update_job(job_id, current_item=f"UID {uid}")
-                    email_data = database.get_email(uid)
-                    if not email_data:
-                        processed += 1
-                        failed += 1
-                        lines.append(f"{uid} | failed | not found")
-                    else:
-                        try:
-                            if client.move_email(mail, email_data["folder"], uid, target_folder):
-                                processed += 1
-                                succeeded += 1
-                                last_success = f"UID {uid} moved -> {target_folder}"
-                                lines.append(f"{uid} | moved -> {target_folder}")
-                            else:
-                                processed += 1
-                                failed += 1
-                                reason = client.get_last_error() or "IMAP move returned False"
-                                lines.append(f"{uid} | failed | {reason}")
-                        except Exception as e:
+                if len(uids) < 10:
+                    for uid in uids:
+                        if _is_cancelled(job_id):
+                            database.update_job(
+                                job_id,
+                                status="user_cancelled",
+                                error=f"Cancelled by user after: {last_success}",
+                                current_item=None,
+                                finished_at=time.time(),
+                            )
+                            return
+                        database.update_job(job_id, current_item=f"UID {uid}")
+                        email_data = database.get_email(uid)
+                        if not email_data:
                             processed += 1
                             failed += 1
-                            lines.append(f"{uid} | failed | {e}")
-                    database.update_job(
-                        job_id,
-                        processed=processed,
-                        succeeded=succeeded,
-                        failed=failed,
-                        lines="\n".join(lines),
-                    )
+                            lines.append(f"{uid} | failed | not found")
+                        else:
+                            try:
+                                if client.move_email(mail, email_data["folder"], uid, target_folder):
+                                    processed += 1
+                                    succeeded += 1
+                                    last_success = f"UID {uid} moved -> {target_folder}"
+                                    lines.append(f"{uid} | moved -> {target_folder}")
+                                else:
+                                    processed += 1
+                                    failed += 1
+                                    reason = client.get_last_error() or "IMAP move returned False"
+                                    lines.append(f"{uid} | failed | {reason}")
+                            except Exception as e:
+                                processed += 1
+                                failed += 1
+                                lines.append(f"{uid} | failed | {e}")
+                        database.update_job(
+                            job_id,
+                            processed=processed,
+                            succeeded=succeeded,
+                            failed=failed,
+                            lines="\n".join(lines),
+                        )
+                else:
+                    by_folder: dict[str, list[int]] = {}
+                    for uid in uids:
+                        email_data = database.get_email(uid)
+                        if not email_data:
+                            processed += 1
+                            failed += 1
+                            lines.append(f"{uid} | failed | not found")
+                        else:
+                            by_folder.setdefault(email_data["folder"], []).append(uid)
+
+                    if lines:
+                        database.update_job(job_id, processed=processed, failed=failed, lines="\n".join(lines))
+
+                    for src_folder, folder_uids in by_folder.items():
+                        for i in range(0, len(folder_uids), chunk_size):
+                            if _is_cancelled(job_id):
+                                database.update_job(
+                                    job_id,
+                                    status="user_cancelled",
+                                    error=f"Cancelled by user after: {last_success}",
+                                    current_item=None,
+                                    finished_at=time.time(),
+                                )
+                                return
+                            chunk = folder_uids[i:i + chunk_size]
+                            database.update_job(job_id, current_item=f"{src_folder} ({len(chunk)} UIDs)")
+                            ok = client.move_emails_batch(mail, src_folder, chunk, target_folder)
+                            if ok:
+                                processed += len(chunk)
+                                succeeded += len(chunk)
+                                last_success = f"{len(chunk)} UIDs from {src_folder} -> {target_folder}"
+                                lines.extend(f"{u} | moved -> {target_folder}" for u in chunk)
+                            else:
+                                processed += len(chunk)
+                                failed += len(chunk)
+                                reason = client.get_last_error() or "IMAP batch move failed"
+                                lines.extend(f"{u} | failed | {reason}" for u in chunk)
+                            database.update_job(
+                                job_id,
+                                processed=processed,
+                                succeeded=succeeded,
+                                failed=failed,
+                                lines="\n".join(lines),
+                            )
             database.update_job(job_id, status="completed", current_item=None, finished_at=time.time())
         except Exception as e:
             database.update_job(job_id, status="failed", error=str(e), current_item=None, finished_at=time.time())
