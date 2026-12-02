@@ -158,7 +158,9 @@ def sync_folder(mail, folder_name, days=None):
     deleted_uids = local_uids - server_uids
     new_uids = sorted(list(server_uids - local_uids))
 
-    print(f"--- Folder: {folder_name} ---")
+    import datetime
+    folder_start = datetime.datetime.now()
+    print(f"--- Folder: {folder_name} (started {folder_start.strftime('%Y-%m-%d %H:%M:%S')}) ---")
     print(f"  Server total:  {len(server_uids):,}")
     print(f"  Local cached:  {len(local_uids):,}")
     print(f"  New to fetch:  {len(new_uids):,}")
@@ -179,8 +181,10 @@ def sync_folder(mail, folder_name, days=None):
             # Periodic Keep-Alive
             mail.noop()
 
-    import datetime
-    database.update_folder_last_synced(folder_name, datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+    folder_end = datetime.datetime.now()
+    elapsed = (folder_end - folder_start).total_seconds()
+    database.update_folder_last_synced(folder_name, folder_end.strftime("%Y-%m-%d %H:%M:%S"))
+    print(f"--- Folder: {folder_name} finished {folder_end.strftime('%Y-%m-%d %H:%M:%S')} ({elapsed:.1f}s) ---")
     logging.info("Sync complete for folder: %s", folder_name)
     return True
 
