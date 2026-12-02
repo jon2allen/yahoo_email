@@ -9,8 +9,11 @@ def get_db_path():
 
 def get_connection():
     db_path = get_db_path()
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path, timeout=30.0)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA busy_timeout=30000")
     return conn
 
 def init_db():
@@ -23,7 +26,7 @@ def init_db():
         """)
         conn.execute("""
         CREATE TABLE IF NOT EXISTS emails (
-            uid INTEGER PRIMARY KEY,
+            uid INTEGER,
             message_id TEXT,
             folder TEXT REFERENCES folders(name),
             sender TEXT,
@@ -32,9 +35,12 @@ def init_db():
             size INTEGER,
             seen INTEGER DEFAULT 0,
             body_text TEXT,
-            body_html TEXT
+            body_html TEXT,
+            PRIMARY KEY (folder, uid)
         )
         """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_emails_folder_date ON emails(folder, date)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_emails_uid ON emails(uid)")
         try:
             conn.execute("ALTER TABLE emails ADD COLUMN attachments_checked INTEGER DEFAULT 0")
         except sqlite3.OperationalError:
@@ -67,6 +73,7 @@ def init_db():
             size INTEGER
         )
         """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_attachments_folder_uid ON attachments(folder, email_uid)")
         try:
             conn.execute("ALTER TABLE attachments ADD COLUMN part_id TEXT")
         except sqlite3.OperationalError:
@@ -114,6 +121,7 @@ def upsert_folder(folder_name, uid_validity):
 
 def clear_folder_emails(folder_name):
     with get_connection() as conn:
+        conn.execute("DELETE FROM attachments WHERE folder = ? AND filepath IS NULL", (folder_name,))
         conn.execute("DELETE FROM emails WHERE folder = ?", (folder_name,))
         conn.commit()
 
@@ -143,65 +151,114 @@ def delete_emails_by_uids(folder_name, uids):
         for i in range(0, len(uids_list), 999):
             chunk = uids_list[i:i+999]
             placeholders = ','.join('?' for _ in chunk)
+            conn.execute(f"DELETE FROM attachments WHERE folder = ? AND email_uid IN ({placeholders}) AND filepath IS NULL", [folder_name] + chunk)
             conn.execute(f"DELETE FROM emails WHERE folder = ? AND uid IN ({placeholders})", [folder_name] + chunk)
         conn.commit()
 
-def insert_emails(emails_data):
+def _insert_emails_on_conn(conn, emails_data):
     if not emails_data:
         return
     for row in emails_data:
         row.setdefault('has_attachments', 0)
         row.setdefault('attachment_count', 0)
+    conn.executemany("""
+    INSERT INTO emails (uid, message_id, folder, sender, subject, date, size, seen, has_attachments, attachment_count)
+    VALUES (:uid, :message_id, :folder, :sender, :subject, :date, :size, :seen, :has_attachments, :attachment_count)
+    ON CONFLICT(folder, uid) DO UPDATE SET
+        message_id = excluded.message_id,
+        sender = excluded.sender,
+        subject = excluded.subject,
+        date = excluded.date,
+        size = excluded.size,
+        seen = excluded.seen,
+        has_attachments = excluded.has_attachments,
+        attachment_count = excluded.attachment_count
+    """, emails_data)
+
+def _insert_synced_attachments_on_conn(conn, attachments_rows):
+    if not attachments_rows:
+        return
+    by_folder = {}
+    for r in attachments_rows:
+        by_folder.setdefault(r['folder'], set()).add(r['email_uid'])
+    for folder_name, uid_set in by_folder.items():
+        uids = list(uid_set)
+        for i in range(0, len(uids), 999):
+            chunk = uids[i:i+999]
+            placeholders = ','.join('?' for _ in chunk)
+            conn.execute(
+                f"DELETE FROM attachments WHERE folder = ? AND email_uid IN ({placeholders}) AND filepath IS NULL",
+                [folder_name] + chunk,
+            )
+    conn.executemany("""
+    INSERT INTO attachments (email_uid, folder, sender, filename, content_type, filepath, size, part_id)
+    VALUES (:email_uid, :folder, :sender, :filename, :content_type, NULL, :size, :part_id)
+    """, attachments_rows)
+
+def save_sync_batch(emails_data, attachments_rows=None):
+    if not emails_data and not attachments_rows:
+        return
     with get_connection() as conn:
-        conn.executemany("""
-        INSERT INTO emails (uid, message_id, folder, sender, subject, date, size, seen, has_attachments, attachment_count)
-        VALUES (:uid, :message_id, :folder, :sender, :subject, :date, :size, :seen, :has_attachments, :attachment_count)
-        ON CONFLICT(uid) DO UPDATE SET
-            message_id = excluded.message_id,
-            folder = excluded.folder,
-            sender = excluded.sender,
-            subject = excluded.subject,
-            date = excluded.date,
-            size = excluded.size,
-            seen = excluded.seen,
-            has_attachments = excluded.has_attachments,
-            attachment_count = excluded.attachment_count
-        """, emails_data)
+        _insert_emails_on_conn(conn, emails_data)
+        _insert_synced_attachments_on_conn(conn, attachments_rows)
+        conn.commit()
+
+def insert_emails(emails_data):
+    if not emails_data:
+        return
+    with get_connection() as conn:
+        _insert_emails_on_conn(conn, emails_data)
         conn.commit()
 
 def insert_synced_attachments(attachments_rows):
     if not attachments_rows:
         return
-    uids = list({r['email_uid'] for r in attachments_rows})
     with get_connection() as conn:
-        for i in range(0, len(uids), 999):
-            chunk = uids[i:i+999]
-            placeholders = ','.join('?' for _ in chunk)
-            conn.execute(f"DELETE FROM attachments WHERE email_uid IN ({placeholders}) AND filepath IS NULL", chunk)
-        conn.executemany("""
-        INSERT INTO attachments (email_uid, folder, sender, filename, content_type, filepath, size, part_id)
-        VALUES (:email_uid, :folder, :sender, :filename, :content_type, NULL, :size, :part_id)
-        """, attachments_rows)
+        _insert_synced_attachments_on_conn(conn, attachments_rows)
         conn.commit()
 
-def update_email_seen(uid, seen):
+def update_email_seen(uid, seen, folder=None):
     with get_connection() as conn:
-        conn.execute("UPDATE emails SET seen = ? WHERE uid = ?", (1 if seen else 0, uid))
+        if folder:
+            conn.execute("UPDATE emails SET seen = ? WHERE folder = ? AND uid = ?", (1 if seen else 0, folder, uid))
+        else:
+            conn.execute("UPDATE emails SET seen = ? WHERE uid = ?", (1 if seen else 0, uid))
         conn.commit()
 
-def update_email_body(uid, body_text, body_html):
+def update_email_body(uid, body_text, body_html, folder=None):
     with get_connection() as conn:
-        conn.execute("UPDATE emails SET body_text = ?, body_html = ? WHERE uid = ?", (body_text, body_html, uid))
+        if folder:
+            conn.execute("UPDATE emails SET body_text = ?, body_html = ? WHERE folder = ? AND uid = ?", (body_text, body_html, folder, uid))
+        else:
+            conn.execute("UPDATE emails SET body_text = ?, body_html = ? WHERE uid = ?", (body_text, body_html, uid))
         conn.commit()
 
-def get_email(uid):
+def get_email(uid, folder=None):
     with get_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM emails WHERE uid = ?", (uid,))
+        if folder:
+            cursor.execute("SELECT * FROM emails WHERE folder = ? AND uid = ?", (folder, uid))
+        else:
+            cursor.execute("SELECT * FROM emails WHERE uid = ?", (uid,))
         row = cursor.fetchone()
         return dict(row) if row else None
 
-def _build_filter_clauses(folder_name=None, unread_only=False, since=None, before=None, from_domain=None):
+def get_email_attachments(uid, folder=None):
+    with get_connection() as conn:
+        cursor = conn.cursor()
+        if folder:
+            cursor.execute(
+                "SELECT filename, content_type, size, part_id, filepath FROM attachments WHERE folder = ? AND email_uid = ?",
+                (folder, uid),
+            )
+        else:
+            cursor.execute(
+                "SELECT filename, content_type, size, part_id, filepath FROM attachments WHERE email_uid = ?",
+                (uid,),
+            )
+        return [dict(row) for row in cursor.fetchall()]
+
+def _build_filter_clauses(folder_name=None, unread_only=False, since=None, before=None, from_domain=None, has_attachments=False):
     clauses = ["1=1"]
     params = []
     if folder_name:
@@ -209,6 +266,8 @@ def _build_filter_clauses(folder_name=None, unread_only=False, since=None, befor
         params.append(folder_name)
     if unread_only:
         clauses.append("seen = 0")
+    if has_attachments:
+        clauses.append("has_attachments = 1")
     if since:
         clauses.append("date >= ?")
         params.append(since)
@@ -220,13 +279,14 @@ def _build_filter_clauses(folder_name=None, unread_only=False, since=None, befor
         params.append(f"%@{from_domain.lstrip('@')}%")
     return clauses, params
 
-def list_emails(folder_name=None, limit=50, offset=0, unread_only=False, since=None, before=None, from_domain=None, return_total=False):
+def list_emails(folder_name=None, limit=50, offset=0, unread_only=False, since=None, before=None, from_domain=None, has_attachments=False, return_total=False):
     clauses, params = _build_filter_clauses(
         folder_name=folder_name,
         unread_only=unread_only,
         since=since,
         before=before,
         from_domain=from_domain,
+        has_attachments=has_attachments,
     )
     where_sql = " AND ".join(clauses)
 
@@ -237,17 +297,18 @@ def list_emails(folder_name=None, limit=50, offset=0, unread_only=False, since=N
             cursor.execute(f"SELECT COUNT(*) FROM emails WHERE {where_sql}", params)
             total = cursor.fetchone()[0]
 
-        query = f"SELECT uid, sender, subject, date, size, seen FROM emails WHERE {where_sql} ORDER BY (date = 'N/A') ASC, date DESC, uid DESC LIMIT ? OFFSET ?"
+        query = f"SELECT uid, folder, sender, subject, date, size, seen, attachment_count FROM emails WHERE {where_sql} ORDER BY (date = 'N/A') ASC, date DESC, uid DESC LIMIT ? OFFSET ?"
         cursor.execute(query, params + [limit, offset])
         rows = [dict(row) for row in cursor.fetchall()]
         return (rows, total) if return_total else rows
 
-def search_emails(search_query="", folder_name=None, limit=50, offset=0, since=None, before=None, from_domain=None, return_total=False):
+def search_emails(search_query="", folder_name=None, limit=50, offset=0, since=None, before=None, from_domain=None, has_attachments=False, return_total=False):
     clauses, params = _build_filter_clauses(
         folder_name=folder_name,
         since=since,
         before=before,
         from_domain=from_domain,
+        has_attachments=has_attachments,
     )
     for word in (search_query or "").split():
         clauses.append("(sender LIKE ? OR subject LIKE ? OR body_text LIKE ?)")
@@ -263,7 +324,7 @@ def search_emails(search_query="", folder_name=None, limit=50, offset=0, since=N
             cursor.execute(f"SELECT COUNT(*) FROM emails WHERE {where_sql}", params)
             total = cursor.fetchone()[0]
 
-        query = f"SELECT uid, sender, subject, date, size, seen FROM emails WHERE {where_sql} ORDER BY (date = 'N/A') ASC, date DESC, uid DESC LIMIT ? OFFSET ?"
+        query = f"SELECT uid, folder, sender, subject, date, size, seen, attachment_count FROM emails WHERE {where_sql} ORDER BY (date = 'N/A') ASC, date DESC, uid DESC LIMIT ? OFFSET ?"
         cursor.execute(query, params + [limit, offset])
         rows = [dict(row) for row in cursor.fetchall()]
         return (rows, total) if return_total else rows

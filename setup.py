@@ -30,10 +30,16 @@ def setup_credentials() -> None:
 
     app_password = getpass.getpass("Enter your Yahoo App Password: ").strip()
 
+    att_ans = input("Cache attachment metadata during sync? (Note: this can roughly double sync time) [y/N]: ").strip().lower()
+    cache_atts = "true" if att_ans in ("y", "yes") else "false"
+
     creds_path = os.path.join(SCRIPT_DIR, "yahoo.txt")
     with open(creds_path, "w") as f:
-        f.write(f"{email_addr}\n{app_password}\n{IMAP_SERVER}\n")
-    print(f"Saved credentials to {creds_path} (server: {IMAP_SERVER}).")
+        f.write(
+            f"{email_addr}\n{app_password}\n{IMAP_SERVER}\n"
+            f"CACHE_ATTACHMENTS={cache_atts}\nSYNC_BATCH_SIZE=100\nSYNC_NOOP=true\n"
+        )
+    print(f"Saved credentials to {creds_path} (server: {IMAP_SERVER}, CACHE_ATTACHMENTS={cache_atts}).")
 
 
 def setup_cron() -> None:

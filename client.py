@@ -2,8 +2,10 @@ import imaplib
 import email
 from email.header import decode_header
 from email.utils import parsedate_to_datetime
+import mailbox
 import os
 import re
+import time
 import logging
 import database
 
@@ -23,7 +25,7 @@ class IMAPConnectionManager:
         
         IMAP_PORT = 993
         logging.info("Connecting to %s:%s...", self.imap_server, IMAP_PORT)
-        self.mail = imaplib.IMAP4_SSL(self.imap_server, IMAP_PORT)
+        self.mail = imaplib.IMAP4_SSL(self.imap_server, IMAP_PORT, timeout=60)
         
         logging.info("Logging in as %s...", self.email_address)
         self.mail.login(self.email_address, self.app_password)
@@ -62,6 +64,49 @@ def read_credentials(file_path=None):
             except Exception as e:
                 logging.error("Error reading credentials at %s: %s", path, e)
     return None, None, None
+
+def read_sync_settings(file_path=None):
+    settings = {
+        "cache_attachments": True,
+        "batch_size": 100,
+        "noop": True,
+    }
+    paths_to_try = []
+    if file_path:
+        paths_to_try.append(file_path)
+    else:
+        paths_to_try.append("yahoo.txt")
+        script_dir = os.path.dirname(os.path.abspath(__file__))
+        paths_to_try.append(os.path.join(script_dir, "yahoo.txt"))
+        paths_to_try.append(os.path.join(script_dir, "..", "yahoo.txt"))
+
+    for path in paths_to_try:
+        if os.path.exists(path):
+            try:
+                with open(path, 'r') as f:
+                    for line in f:
+                        s = line.strip()
+                        if "=" not in s:
+                            continue
+                        key, val = s.split("=", 1)
+                        key_u = key.strip().upper()
+                        val_l = val.strip().lower()
+                        if key_u == "CACHE_ATTACHMENTS":
+                            settings["cache_attachments"] = val_l in ("1", "true", "yes", "on")
+                        elif key_u == "SYNC_BATCH_SIZE":
+                            try:
+                                settings["batch_size"] = max(1, int(val_l))
+                            except ValueError:
+                                pass
+                        elif key_u == "SYNC_NOOP":
+                            settings["noop"] = val_l in ("1", "true", "yes", "on")
+            except Exception:
+                pass
+            break
+    return settings
+
+def is_attachment_caching_enabled(file_path=None):
+    return read_sync_settings(file_path)["cache_attachments"]
 
 def list_folders(mail):
     status, folder_list = mail.list()
@@ -144,14 +189,15 @@ def sync_folder(mail, folder_name, days=None):
     if data and data[0]:
         server_uids = {int(x) for x in data[0].split()}
 
+    sync_settings = read_sync_settings()
+
     # 4. Compare with local UIDs
     if days is not None:
-        since_date_db = since_date.strftime("%Y-%m-%d 00:00:00")
-        local_uids = database.get_local_uids_since_date(folder_name, since_date_db)
         if server_uids:
             min_server_uid = min(server_uids)
-            local_uids_by_uid = database.get_local_uids_above_uid(folder_name, min_server_uid)
-            local_uids = local_uids.union(local_uids_by_uid)
+            local_uids = database.get_local_uids_above_uid(folder_name, min_server_uid)
+        else:
+            local_uids = set()
     else:
         local_uids = database.get_local_uids(folder_name)
     
@@ -174,12 +220,14 @@ def sync_folder(mail, folder_name, days=None):
     # Fetch new UIDs in batches
     if new_uids:
         logging.info("Fetching metadata for %d new emails", len(new_uids))
-        batch_size = 100
+        batch_size = sync_settings["batch_size"]
+        cache_atts = sync_settings["cache_attachments"]
+        use_noop = sync_settings["noop"]
         for i in range(0, len(new_uids), batch_size):
             batch = new_uids[i:i + batch_size]
-            fetch_and_save_metadata(mail, folder_name, batch)
-            # Periodic Keep-Alive
-            mail.noop()
+            fetch_and_save_metadata(mail, folder_name, batch, cache_atts=cache_atts)
+            if use_noop:
+                mail.noop()
 
     folder_end = datetime.datetime.now()
     elapsed = (folder_end - folder_start).total_seconds()
@@ -335,13 +383,44 @@ def parse_bodystructure(envelope_info):
         return []
 
 
-def fetch_and_save_metadata(mail, folder_name, uids):
+def _iter_fetch_messages(data):
+    """Reassemble imaplib FETCH items per message so BODYSTRUCTURE literals don't split headers."""
+    cur_meta_parts = []
+    cur_header_bytes = b""
+    for item in data:
+        if isinstance(item, tuple) and len(item) >= 2:
+            desc = item[0].decode('utf-8', errors='ignore')
+            lit_b = item[1] if isinstance(item[1], (bytes, bytearray)) else b""
+            if re.match(r'^\d+\s+\(', desc) and cur_meta_parts:
+                yield "".join(cur_meta_parts), cur_header_bytes
+                cur_meta_parts = []
+                cur_header_bytes = b""
+            if re.search(r'BODY\[HEADER\.FIELDS[^\]]*\]\s*\{\d+\}\s*$', desc, re.IGNORECASE):
+                cur_meta_parts.append(desc)
+                cur_header_bytes = lit_b
+            else:
+                stripped = re.sub(r'\{\d+\}\s*$', '', desc)
+                escaped = lit_b.decode('utf-8', errors='replace').replace('\\', '\\\\').replace('"', '\\"')
+                cur_meta_parts.append(f'{stripped}"{escaped}"')
+        elif isinstance(item, (bytes, bytearray)) and cur_meta_parts:
+            cur_meta_parts.append(item.decode('utf-8', errors='ignore'))
+    if cur_meta_parts:
+        yield "".join(cur_meta_parts), cur_header_bytes
+
+
+def fetch_and_save_metadata(mail, folder_name, uids, cache_atts=None):
     if folder_name.upper() == 'INBOX':
         folder_name = 'INBOX'
         
     uids_str = ','.join(str(u) for u in uids)
-    # Fetch headers, size, flags, and bodystructure
-    status, data = mail.uid('fetch', uids_str, '(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID)] RFC822.SIZE FLAGS BODYSTRUCTURE)')
+    if cache_atts is None:
+        cache_atts = is_attachment_caching_enabled()
+    fetch_items = (
+        '(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID)] RFC822.SIZE FLAGS BODYSTRUCTURE)'
+        if cache_atts
+        else '(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID)] RFC822.SIZE FLAGS)'
+    )
+    status, data = mail.uid('fetch', uids_str, fetch_items)
     if status != 'OK' or not data:
         logging.error("Failed fetching metadata for UIDs: %s", uids_str)
         return
@@ -349,62 +428,57 @@ def fetch_and_save_metadata(mail, folder_name, uids):
     emails_to_insert = []
     attachments_to_insert = []
     
-    for response_part in data:
-        if isinstance(response_part, tuple) and len(response_part) >= 2:
-            envelope_info = response_part[0].decode('utf-8', errors='ignore')
-            header_bytes = response_part[1]
+    for envelope_info, header_bytes in _iter_fetch_messages(data):
+        uid_match = re.search(r'UID (\d+)', envelope_info)
+        size_match = re.search(r'RFC822\.SIZE (\d+)', envelope_info)
+        seen = 1 if '\\Seen' in envelope_info else 0
+        
+        if uid_match:
+            uid = int(uid_match.group(1))
+            size = int(size_match.group(1)) if size_match else 0
             
-            uid_match = re.search(r'UID (\d+)', envelope_info)
-            size_match = re.search(r'RFC822\.SIZE (\d+)', envelope_info)
-            seen = 1 if '\\Seen' in envelope_info else 0
+            msg = email.message_from_bytes(header_bytes)
             
-            if uid_match:
-                uid = int(uid_match.group(1))
-                size = int(size_match.group(1)) if size_match else 0
+            sender = decode_mime_header(msg.get("From"), default="N/A")
+            subject = decode_mime_header(msg.get("Subject"), default="N/A")
+            
+            raw_date = msg.get("Date")
+            send_date = str(raw_date) if raw_date is not None else "N/A"
+            try:
+                dt = parsedate_to_datetime(send_date)
+                send_date = dt.strftime("%Y-%m-%d %H:%M:%S")
+            except Exception:
+                pass
                 
-                msg = email.message_from_bytes(header_bytes)
-                
-                sender = decode_mime_header(msg.get("From"), default="N/A")
-                subject = decode_mime_header(msg.get("Subject"), default="N/A")
-                
-                raw_date = msg.get("Date")
-                send_date = str(raw_date) if raw_date is not None else "N/A"
-                try:
-                    dt = parsedate_to_datetime(send_date)
-                    send_date = dt.strftime("%Y-%m-%d %H:%M:%S")
-                except Exception:
-                    pass
-                    
-                raw_msg_id = msg.get("Message-ID")
-                msg_id = str(raw_msg_id) if raw_msg_id is not None else ""
+            raw_msg_id = msg.get("Message-ID")
+            msg_id = str(raw_msg_id) if raw_msg_id is not None else ""
 
-                bs_attachments = parse_bodystructure(envelope_info)
-                for att in bs_attachments:
-                    attachments_to_insert.append({
-                        'email_uid': uid,
-                        'folder': folder_name,
-                        'sender': sender,
-                        'filename': att['filename'],
-                        'content_type': att['content_type'],
-                        'size': att['size'],
-                        'part_id': att['part_id'],
-                    })
-
-                emails_to_insert.append({
-                    'uid': uid,
-                    'message_id': msg_id,
+            bs_attachments = parse_bodystructure(envelope_info) if cache_atts else []
+            for att in bs_attachments:
+                attachments_to_insert.append({
+                    'email_uid': uid,
                     'folder': folder_name,
                     'sender': sender,
-                    'subject': subject,
-                    'date': send_date,
-                    'size': size,
-                    'seen': seen,
-                    'has_attachments': 1 if bs_attachments else 0,
-                    'attachment_count': len(bs_attachments),
+                    'filename': att['filename'],
+                    'content_type': att['content_type'],
+                    'size': att['size'],
+                    'part_id': att['part_id'],
                 })
 
-    database.insert_emails(emails_to_insert)
-    database.insert_synced_attachments(attachments_to_insert)
+            emails_to_insert.append({
+                'uid': uid,
+                'message_id': msg_id,
+                'folder': folder_name,
+                'sender': sender,
+                'subject': subject,
+                'date': send_date,
+                'size': size,
+                'seen': seen,
+                'has_attachments': 1 if bs_attachments else 0,
+                'attachment_count': len(bs_attachments),
+            })
+
+    database.save_sync_batch(emails_to_insert, attachments_to_insert)
 
 def parse_body(msg):
     body_text = ""
@@ -456,7 +530,7 @@ def fetch_full_email(mail, folder_name, uid):
             body_text, body_html = parse_body(msg)
             
             # Cache locally
-            database.update_email_body(uid, body_text, body_html)
+            database.update_email_body(uid, body_text, body_html, folder=folder_name)
             return body_text, body_html
     return None
 
@@ -471,47 +545,9 @@ def mark_email_seen(mail, folder_name, uid, seen=True):
     flag_action = '+FLAGS' if seen else '-FLAGS'
     status, data = mail.uid('store', str(uid), flag_action, '\\Seen')
     if status == 'OK':
-        database.update_email_seen(uid, seen)
+        database.update_email_seen(uid, seen, folder=folder_name)
         return True
-    _set_last_error(f"copy to '{destination_folder}' failed: {status} {data}")
-    return False
-
-def move_emails_batch(mail, source_folder, uids, destination_folder):
-    if not uids:
-        return True
-    if source_folder.upper() == 'INBOX':
-        source_folder = 'INBOX'
-    if destination_folder.upper() == 'INBOX':
-        destination_folder = 'INBOX'
-
-    _set_last_error(None)
-    status, data = mail.select(source_folder)
-    if status != 'OK':
-        _set_last_error(f"select('{source_folder}') failed: {status} {data}")
-        return False
-
-    uids_str = ','.join(str(u) for u in uids)
-    try:
-        status, data = mail.uid('move', uids_str, destination_folder)
-        if status == 'OK':
-            with database.get_connection() as conn:
-                placeholders = ','.join('?' for _ in uids)
-                conn.execute(f"UPDATE emails SET folder = ? WHERE uid IN ({placeholders})", [destination_folder] + list(uids))
-                conn.commit()
-            return True
-    except Exception:
-        pass
-
-    status, data = mail.uid('copy', uids_str, destination_folder)
-    if status == 'OK':
-        mail.uid('store', uids_str, '+FLAGS', '\\Deleted')
-        mail.uid('expunge')
-        with database.get_connection() as conn:
-            placeholders = ','.join('?' for _ in uids)
-            conn.execute(f"UPDATE emails SET folder = ? WHERE uid IN ({placeholders})", [destination_folder] + list(uids))
-            conn.commit()
-        return True
-    _set_last_error(f"batch copy to '{destination_folder}' failed: {status} {data}")
+    _set_last_error(f"store flags failed: {status} {data}")
     return False
 
 _last_error_local = None
@@ -539,13 +575,11 @@ def move_email(mail, source_folder, uid, destination_folder):
     try:
         status, data = mail.uid('move', str(uid), destination_folder)
         if status == 'OK':
-            # Update local DB folder assignment
             with database.get_connection() as conn:
-                conn.execute("UPDATE emails SET folder = ? WHERE uid = ?", (destination_folder, uid))
+                conn.execute("UPDATE OR REPLACE emails SET folder = ? WHERE folder = ? AND uid = ?", (destination_folder, source_folder, uid))
                 conn.commit()
             return True
     except Exception:
-        # Fallback to copy + delete + expunge
         pass
         
     status, data = mail.uid('copy', str(uid), destination_folder)
@@ -553,7 +587,7 @@ def move_email(mail, source_folder, uid, destination_folder):
         mail.uid('store', str(uid), '+FLAGS', '\\Deleted')
         mail.uid('expunge')
         with database.get_connection() as conn:
-            conn.execute("UPDATE emails SET folder = ? WHERE uid = ?", (destination_folder, uid))
+            conn.execute("UPDATE OR REPLACE emails SET folder = ? WHERE folder = ? AND uid = ?", (destination_folder, source_folder, uid))
             conn.commit()
         return True
     _set_last_error(f"copy to '{destination_folder}' failed: {status} {data}")
@@ -579,7 +613,10 @@ def move_emails_batch(mail, source_folder, uids, destination_folder):
         if status == 'OK':
             with database.get_connection() as conn:
                 placeholders = ','.join('?' for _ in uids)
-                conn.execute(f"UPDATE emails SET folder = ? WHERE uid IN ({placeholders})", [destination_folder] + list(uids))
+                conn.execute(
+                    f"UPDATE OR REPLACE emails SET folder = ? WHERE folder = ? AND uid IN ({placeholders})",
+                    [destination_folder, source_folder] + list(uids),
+                )
                 conn.commit()
             return True
     except Exception:
@@ -591,7 +628,10 @@ def move_emails_batch(mail, source_folder, uids, destination_folder):
         mail.uid('expunge')
         with database.get_connection() as conn:
             placeholders = ','.join('?' for _ in uids)
-            conn.execute(f"UPDATE emails SET folder = ? WHERE uid IN ({placeholders})", [destination_folder] + list(uids))
+            conn.execute(
+                f"UPDATE OR REPLACE emails SET folder = ? WHERE folder = ? AND uid IN ({placeholders})",
+                [destination_folder, source_folder] + list(uids),
+            )
             conn.commit()
         return True
     _set_last_error(f"batch copy to '{destination_folder}' failed: {status} {data}")
@@ -601,7 +641,6 @@ def delete_email(mail, folder_name, uid):
     if folder_name.upper() == 'INBOX':
         folder_name = 'INBOX'
         
-    # Try to find a Trash folder
     folders = list_folders(mail)
     trash_folder = None
     for f in folders:
@@ -612,54 +651,15 @@ def delete_email(mail, folder_name, uid):
     if trash_folder and folder_name != trash_folder:
         return move_email(mail, folder_name, uid, trash_folder)
     else:
-        # Already in trash or no trash folder found, mark as deleted
-        status, _ = mail.select(folder_name)
+        status, data = mail.select(folder_name)
         if status == 'OK':
             mail.uid('store', str(uid), '+FLAGS', '\\Deleted')
             mail.uid('expunge')
             with database.get_connection() as conn:
-                conn.execute("DELETE FROM emails WHERE uid = ?", (uid,))
+                conn.execute("DELETE FROM emails WHERE folder = ? AND uid = ?", (folder_name, uid))
                 conn.commit()
             return True
-    _set_last_error(f"copy to '{destination_folder}' failed: {status} {data}")
-    return False
-
-def move_emails_batch(mail, source_folder, uids, destination_folder):
-    if not uids:
-        return True
-    if source_folder.upper() == 'INBOX':
-        source_folder = 'INBOX'
-    if destination_folder.upper() == 'INBOX':
-        destination_folder = 'INBOX'
-
-    _set_last_error(None)
-    status, data = mail.select(source_folder)
-    if status != 'OK':
-        _set_last_error(f"select('{source_folder}') failed: {status} {data}")
-        return False
-
-    uids_str = ','.join(str(u) for u in uids)
-    try:
-        status, data = mail.uid('move', uids_str, destination_folder)
-        if status == 'OK':
-            with database.get_connection() as conn:
-                placeholders = ','.join('?' for _ in uids)
-                conn.execute(f"UPDATE emails SET folder = ? WHERE uid IN ({placeholders})", [destination_folder] + list(uids))
-                conn.commit()
-            return True
-    except Exception:
-        pass
-
-    status, data = mail.uid('copy', uids_str, destination_folder)
-    if status == 'OK':
-        mail.uid('store', uids_str, '+FLAGS', '\\Deleted')
-        mail.uid('expunge')
-        with database.get_connection() as conn:
-            placeholders = ','.join('?' for _ in uids)
-            conn.execute(f"UPDATE emails SET folder = ? WHERE uid IN ({placeholders})", [destination_folder] + list(uids))
-            conn.commit()
-        return True
-    _set_last_error(f"batch copy to '{destination_folder}' failed: {status} {data}")
+        _set_last_error(f"select('{folder_name}') failed: {status} {data}")
     return False
 
 def sanitize_filename(filename):
@@ -742,6 +742,118 @@ def extract_attachments_from_message(msg, email_uid, folder, sender, output_base
         process_part(msg)
         
     return attachments
+
+
+def export_to_mbox(mail, uids_by_folder, output_path, batch_size=25, delete_after=False):
+    """Export emails to a standard mbox file in batches, resuming if Message-ID already exists."""
+    os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+    mbox = mailbox.mbox(output_path)
+    mbox.lock()
+    exported_count = 0
+    skipped_count = 0
+    try:
+        existing_msg_ids = set()
+        for msg in mbox:
+            mid = msg.get("Message-ID")
+            if mid:
+                existing_msg_ids.add(mid.strip())
+
+        trash_folder = None
+        if delete_after:
+            for f in list_folders(mail):
+                if f.lower() in ('trash', 'deleted', 'deleted items', 'bin'):
+                    trash_folder = f
+                    break
+
+        for folder_name, uids in uids_by_folder.items():
+            if not uids:
+                continue
+            target_folder = 'INBOX' if folder_name.upper() == 'INBOX' else folder_name
+            status, _ = mail.select(target_folder)
+            if status != 'OK':
+                logging.error("Failed to select folder %s for mbox export", target_folder)
+                continue
+
+            for i in range(0, len(uids), batch_size):
+                batch = uids[i:i + batch_size]
+                uids_str = ','.join(str(u) for u in batch)
+                status, data = mail.uid('fetch', uids_str, '(RFC822 FLAGS)')
+                if status != 'OK' or not data:
+                    logging.error("Failed fetching RFC822 for batch in %s", target_folder)
+                    continue
+
+                batch_exported_uids = []
+                for response_part in data:
+                    if isinstance(response_part, tuple) and len(response_part) >= 2:
+                        envelope_info = response_part[0].decode('utf-8', errors='ignore')
+                        raw_bytes = response_part[1]
+                        uid_match = re.search(r'UID (\d+)', envelope_info)
+                        uid = int(uid_match.group(1)) if uid_match else None
+
+                        mbox_msg = mailbox.mboxMessage(raw_bytes)
+                        mid = mbox_msg.get("Message-ID")
+                        if mid and mid.strip() in existing_msg_ids:
+                            skipped_count += 1
+                            if uid is not None:
+                                batch_exported_uids.append(uid)
+                            continue
+
+                        if '\\Seen' in envelope_info:
+                            mbox_msg.add_flag('RO')
+                        mbox.add(mbox_msg)
+                        if mid:
+                            existing_msg_ids.add(mid.strip())
+                        exported_count += 1
+                        if uid is not None:
+                            batch_exported_uids.append(uid)
+
+                mbox.flush()
+                if delete_after and batch_exported_uids and trash_folder and target_folder != trash_folder:
+                    move_emails_batch(mail, target_folder, batch_exported_uids, trash_folder)
+                mail.noop()
+    finally:
+        mbox.unlock()
+        mbox.close()
+
+    return exported_count, skipped_count
+
+
+def import_from_mbox(mail, input_path, target_folder):
+    """Import messages from a standard mbox file into a Yahoo Mail folder."""
+    if target_folder.upper() == 'INBOX':
+        target_folder = 'INBOX'
+
+    status, _ = mail.select(target_folder)
+    if status != 'OK':
+        c_status, c_data = mail.create(target_folder)
+        if c_status != 'OK':
+            raise RuntimeError(f"Failed to create folder '{target_folder}': {c_data}")
+
+    mbox = mailbox.mbox(input_path, create=False)
+    imported = 0
+    try:
+        for idx, msg in enumerate(mbox, 1):
+            raw_bytes = msg.as_bytes()
+            flags = '\\Seen' if ('R' in msg.get_flags() or 'O' in msg.get_flags()) else ''
+            date_param = imaplib.Time2Internaldate(time.time())
+            date_hdr = msg.get("Date")
+            if date_hdr:
+                try:
+                    dt = parsedate_to_datetime(str(date_hdr))
+                    date_param = imaplib.Time2Internaldate(dt.timetuple())
+                except Exception:
+                    pass
+
+            status, data = mail.append(target_folder, flags, date_param, raw_bytes)
+            if status != 'OK':
+                raise RuntimeError(f"IMAP APPEND failed at message {idx}: {status} {data}")
+            imported += 1
+            if imported % 25 == 0:
+                mail.noop()
+    finally:
+        mbox.close()
+
+    return imported
 
 
 def bulk_move_emails(mail, source_folder, uids, destination_folder, batch_size=100):

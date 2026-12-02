@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import logging
+import os
 import database
 import client
 import sys
@@ -217,6 +218,68 @@ def folders_cmd():
     except Exception as e:
         print(f"Error: {e}")
 
+def export_mbox_cmd(output_path, folder=None, sql=None, batch_size=25, delete_after=False):
+    database.init_db()
+    if not folder and not sql:
+        print("Error: Provide either --folder or --sql.")
+        return
+
+    uids_by_folder = {}
+    with database.get_connection() as conn:
+        if sql:
+            cols, rows, _, _ = database.run_readonly_sql(sql, limit=1_000_000)
+            if "uid" not in cols:
+                print("Error: SQL query must select the 'uid' column.")
+                return
+            uid_idx = cols.index("uid")
+            uids = [int(r[uid_idx]) for r in rows]
+            for i in range(0, len(uids), 999):
+                chunk = uids[i:i+999]
+                placeholders = ",".join("?" for _ in chunk)
+                for row in conn.execute(f"SELECT uid, folder FROM emails WHERE uid IN ({placeholders})", chunk):
+                    uids_by_folder.setdefault(row["folder"], []).append(row["uid"])
+        else:
+            target = "INBOX" if folder.upper() == "INBOX" else folder
+            rows = conn.execute("SELECT uid FROM emails WHERE folder = ? ORDER BY uid ASC", (target,)).fetchall()
+            if rows:
+                uids_by_folder[target] = [r["uid"] for r in rows]
+
+    total = sum(len(v) for v in uids_by_folder.values())
+    if total == 0:
+        print("No matching emails found in local cache.")
+        return
+
+    print(f"Exporting {total:,} emails to '{output_path}' (delete_after={delete_after})...")
+    max_retries = 30
+    for attempt in range(1, max_retries + 1):
+        try:
+            with client.IMAPConnectionManager() as mail:
+                exported, skipped = client.export_to_mbox(
+                    mail, uids_by_folder, output_path, batch_size=batch_size, delete_after=delete_after
+                )
+            print(f"Export complete: {exported:,} exported, {skipped:,} skipped (already in mbox).")
+            return
+        except (imaplib.IMAP4.abort, imaplib.IMAP4.error, ConnectionError, OSError, ssl.SSLError) as e:
+            print(f"Connection dropped (attempt {attempt}/{max_retries}): {e}")
+            if attempt < max_retries:
+                time.sleep(5)
+            else:
+                print("Max retries reached. Export failed.")
+
+def import_mbox_cmd(input_path, target_folder):
+    if not os.path.exists(input_path):
+        print(f"Error: File not found: {input_path}")
+        return
+    if target_folder.upper() == "INBOX":
+        target_folder = "INBOX"
+    print(f"Importing '{input_path}' into Yahoo folder '{target_folder}'...")
+    try:
+        with client.IMAPConnectionManager() as mail:
+            count = client.import_from_mbox(mail, input_path, target_folder)
+        print(f"Import complete: {count:,} messages uploaded to '{target_folder}'.")
+    except Exception as e:
+        print(f"Import error: {e}")
+
 def main():
     parser = argparse.ArgumentParser(description="Yahoo Mail CLI Client")
     subparsers = parser.add_subparsers(dest="command", help="Available commands")
@@ -264,6 +327,17 @@ def main():
     delete_parser.add_argument("uid", type=int, help="UID of the email")
     
     subparsers.add_parser("folders", help="List all folders on the Yahoo Mail server")
+
+    export_parser = subparsers.add_parser("export-mbox", help="Export emails to a standard mbox file")
+    export_parser.add_argument("--output", "-o", required=True, help="Output .mbox file path")
+    export_parser.add_argument("--folder", "-f", help="Folder to export")
+    export_parser.add_argument("--sql", help="Read-only SQL query returning 'uid' column to export")
+    export_parser.add_argument("--batch-size", type=int, default=25, help="IMAP fetch batch size (default: 25)")
+    export_parser.add_argument("--delete-after", action="store_true", help="Move exported emails to Trash after saving")
+
+    import_parser = subparsers.add_parser("import-mbox", help="Import an mbox file back into a Yahoo Mail folder")
+    import_parser.add_argument("--input", "-i", required=True, help="Input .mbox file path")
+    import_parser.add_argument("--folder", "-f", required=True, help="Target Yahoo folder name")
 
     create_folder_parser = subparsers.add_parser("create-folder", help="Create a new folder on the Yahoo Mail server")
     create_folder_parser.add_argument("name", help="Name of the folder to create")
@@ -342,6 +416,10 @@ def main():
             print(msg)
             if not ok:
                 sys.exit(1)
+    elif args.command == "export-mbox":
+        export_mbox_cmd(args.output, folder=args.folder, sql=args.sql, batch_size=args.batch_size, delete_after=args.delete_after)
+    elif args.command == "import-mbox":
+        import_mbox_cmd(args.input, args.folder)
     else:
         parser.print_help()
 

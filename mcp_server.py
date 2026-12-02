@@ -250,11 +250,17 @@ def _format_compact_emails(rows: list[dict], total: int, offset: int, folder: Op
         return f"Total: {total} (showing 0) | Last synced: {last_synced}"
     start = offset + 1
     end = offset + len(rows)
+    att_enabled = client.is_attachment_caching_enabled()
     lines = [f"Total: {total} (showing {start}-{end}) | Last synced: {last_synced}"]
     for r in rows:
         size_str = f"{r['size']} B" if r.get('size') is not None else "N/A"
         seen_str = "read" if r.get('seen') else "unread"
-        lines.append(f"{r['uid']} | {r.get('date', '')} | {size_str} | {seen_str} | {r.get('sender', '')} | {r.get('subject', '')}")
+        if not att_enabled:
+            att_str = "attachments: N/A"
+        else:
+            att_cnt = r.get('attachment_count') or 0
+            att_str = "1 attachment" if att_cnt == 1 else f"{att_cnt} attachments"
+        lines.append(f"{r.get('folder', '')} | {r['uid']} | {r.get('date', '')} | {size_str} | {seen_str} | {att_str} | {r.get('sender', '')} | {r.get('subject', '')}")
     return "\n".join(lines)
 
 
@@ -267,6 +273,7 @@ def list_emails(
     since: Optional[str] = None,
     before: Optional[str] = None,
     from_domain: Optional[str] = None,
+    has_attachments: bool = False,
 ) -> str:
     """List cached emails from the local database (newest first, compact format)."""
     database.init_db()
@@ -278,6 +285,7 @@ def list_emails(
         since=since,
         before=before,
         from_domain=from_domain,
+        has_attachments=has_attachments,
         return_total=True,
     )
     return _format_compact_emails(rows, total, offset, folder=folder)
@@ -292,6 +300,7 @@ def search_emails(
     since: Optional[str] = None,
     before: Optional[str] = None,
     from_domain: Optional[str] = None,
+    has_attachments: bool = False,
     sql: Optional[str] = None,
 ) -> str:
     """Search cached emails in the local database (newest first, compact format).
@@ -321,16 +330,17 @@ def search_emails(
         since=since,
         before=before,
         from_domain=from_domain,
+        has_attachments=has_attachments,
         return_total=True,
     )
     return _format_compact_emails(rows, total, offset, folder=folder)
 
 
 @mcp.tool()
-def view_email(uid: str, force_remote: bool = False) -> dict:
-    """View full details and body of an email by UID."""
+def view_email(uid: str, folder: Optional[str] = None, force_remote: bool = False) -> dict:
+    """View full details and body of an email by UID (optionally specify folder if UID exists in multiple folders)."""
     database.init_db()
-    email_data = database.get_email(uid)
+    email_data = database.get_email(uid, folder=folder)
     if not email_data:
         return {"error": f"Email UID {uid} not found locally. Run sync_emails first."}
 
@@ -339,14 +349,18 @@ def view_email(uid: str, force_remote: bool = False) -> dict:
             res = client.fetch_full_email(mail, email_data["folder"], uid)
             if res:
                 email_data["body_text"], email_data["body_html"] = res
+    if client.is_attachment_caching_enabled():
+        email_data["attachments"] = database.get_email_attachments(uid, folder=email_data["folder"])
+    else:
+        email_data["attachments"] = "N/A (attachment caching disabled)"
     return email_data
 
 
 @mcp.tool()
-def mark_email(uid: str, read: bool = True) -> str:
-    """Mark an email as read or unread."""
+def mark_email(uid: str, read: bool = True, folder: Optional[str] = None) -> str:
+    """Mark an email as read or unread (optionally specify folder if UID exists in multiple folders)."""
     database.init_db()
-    email_data = database.get_email(uid)
+    email_data = database.get_email(uid, folder=folder)
     if not email_data:
         return f"Email UID {uid} not found locally."
     with client.IMAPConnectionManager() as mail:
@@ -355,10 +369,10 @@ def mark_email(uid: str, read: bool = True) -> str:
 
 
 @mcp.tool()
-def move_email(uid: str, target_folder: str) -> str:
-    """Move an email to another folder."""
+def move_email(uid: str, target_folder: str, folder: Optional[str] = None) -> str:
+    """Move an email to another folder (optionally specify source folder if UID exists in multiple folders)."""
     database.init_db()
-    email_data = database.get_email(uid)
+    email_data = database.get_email(uid, folder=folder)
     if not email_data:
         return f"Email UID {uid} not found locally."
     with client.IMAPConnectionManager() as mail:
@@ -367,10 +381,10 @@ def move_email(uid: str, target_folder: str) -> str:
 
 
 @mcp.tool()
-def delete_email(uid: str) -> str:
+def delete_email(uid: str, folder: Optional[str] = None) -> str:
     """Delete an email by UID (moves to Trash; permanent delete requires --allow-permanent-delete)."""
     database.init_db()
-    email_data = database.get_email(uid)
+    email_data = database.get_email(uid, folder=folder)
     if not email_data:
         return f"Email UID {uid} not found locally."
     if email_data["folder"].lower() in TRASH_NAMES and not ALLOW_PERMANENT_DELETE:
@@ -384,7 +398,7 @@ def delete_email(uid: str) -> str:
 
 
 @mcp.tool()
-def bulk_delete_emails(uids: list[int]) -> str:
+def bulk_delete_emails(uids: list[int], folder: Optional[str] = None) -> str:
     """Start a background job to delete multiple emails by UID. Poll progress with get_job_status(job_id)."""
     if len(uids) > 9000:
         return f"Not allowed: cannot bulk delete more than 9000 emails in a single call (got {len(uids)})."
@@ -410,7 +424,7 @@ def bulk_delete_emails(uids: list[int]) -> str:
                             )
                             return
                         database.update_job(job_id, current_item=f"UID {uid}")
-                        email_data = database.get_email(uid)
+                        email_data = database.get_email(uid, folder=folder)
                         if not email_data:
                             processed += 1
                             failed += 1
@@ -452,7 +466,7 @@ def bulk_delete_emails(uids: list[int]) -> str:
 
                     by_folder: dict[str, list[int]] = {}
                     for uid in uids:
-                        email_data = database.get_email(uid)
+                        email_data = database.get_email(uid, folder=folder)
                         if not email_data:
                             processed += 1
                             failed += 1
@@ -525,7 +539,7 @@ def bulk_delete_emails(uids: list[int]) -> str:
 
 
 @mcp.tool()
-def bulk_move_emails(uids: list[int], target_folder: str) -> str:
+def bulk_move_emails(uids: list[int], target_folder: str, folder: Optional[str] = None) -> str:
     """Start a background job to move multiple emails by UID to another folder. Poll progress with get_job_status(job_id)."""
     if len(uids) > 9000:
         return f"Not allowed: cannot bulk move more than 9000 emails in a single call (got {len(uids)})."
@@ -551,7 +565,7 @@ def bulk_move_emails(uids: list[int], target_folder: str) -> str:
                             )
                             return
                         database.update_job(job_id, current_item=f"UID {uid}")
-                        email_data = database.get_email(uid)
+                        email_data = database.get_email(uid, folder=folder)
                         if not email_data:
                             processed += 1
                             failed += 1
@@ -582,7 +596,7 @@ def bulk_move_emails(uids: list[int], target_folder: str) -> str:
                 else:
                     by_folder: dict[str, list[int]] = {}
                     for uid in uids:
-                        email_data = database.get_email(uid)
+                        email_data = database.get_email(uid, folder=folder)
                         if not email_data:
                             processed += 1
                             failed += 1
