@@ -138,6 +138,48 @@ def list_folders() -> list[str]:
 
 
 @mcp.tool()
+def db_info() -> str:
+    """Show local SQLite database stats (path, size, folders, read/unread/cached counts, per-folder counts and sizes)."""
+    database.init_db()
+    db_path = database.get_db_path()
+    db_size_kb = os.path.getsize(db_path) / 1024 if os.path.exists(db_path) else 0.0
+    lines = [
+        f"Database Path: {db_path}",
+        f"Database Size: {db_size_kb:.2f} KB",
+        "",
+    ]
+    with database.get_connection() as conn:
+        folders = conn.execute("SELECT name, uid_validity, last_synced_at FROM folders ORDER BY name").fetchall()
+        lines.append(f"Folders registered: {len(folders)}")
+        for f in folders:
+            synced = f["last_synced_at"] or "unknown"
+            lines.append(f"  - {f['name']} (UIDVALIDITY: {f['uid_validity']}, Last synced: {synced})")
+        lines.append("")
+
+        total_emails = conn.execute("SELECT COUNT(*) FROM emails").fetchone()[0]
+        seen_emails = conn.execute("SELECT COUNT(*) FROM emails WHERE seen = 1").fetchone()[0]
+        unseen_emails = total_emails - seen_emails
+        cached_bodies = conn.execute("SELECT COUNT(*) FROM emails WHERE body_text IS NOT NULL OR body_html IS NOT NULL").fetchone()[0]
+
+        lines.extend([
+            f"Total Cached Emails: {total_emails}",
+            f"  - Read:            {seen_emails}",
+            f"  - Unread:          {unseen_emails}",
+            f"  - Cached Bodies:   {cached_bodies}",
+            "",
+            "Folder | Email Count | Total Size (MB)",
+        ])
+        folder_stats = conn.execute(
+            "SELECT folder, COUNT(*) as count, SUM(size) as total_size FROM emails GROUP BY folder ORDER BY count DESC"
+        ).fetchall()
+        for row in folder_stats:
+            size_mb = (row["total_size"] or 0) / (1024 * 1024)
+            lines.append(f"{row['folder'] or 'Unknown'} | {row['count']} | {size_mb:.3f}")
+
+    return "\n".join(lines)
+
+
+@mcp.tool()
 def sync_emails(
     folder: str = "INBOX",
     all_folders: bool = False,
