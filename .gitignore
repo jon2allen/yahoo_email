@@ -5,3 +5,4 @@ monitor.py
 sync.log
 chroma_db/
 *.log
+test_clone/

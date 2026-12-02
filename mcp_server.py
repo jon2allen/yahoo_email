@@ -2,8 +2,10 @@
 """MCP server for Yahoo Email (supports stdio and HTTP/HTTPS streamable-http)."""
 
 import argparse
+import atexit
 from collections import OrderedDict
 import os
+import signal
 import threading
 import time
 import uuid
@@ -20,12 +22,68 @@ ALLOW_PERMANENT_DELETE = False
 TRASH_NAMES = {"trash", "deleted", "deleted items", "bin"}
 
 MAX_JOBS = 100
+_CANCEL_EVENTS: dict[str, threading.Event] = {}
+_CANCEL_LOCK = threading.Lock()
 
 
 def _create_job(job_type: str, total: int) -> str:
     job_id = uuid.uuid4().hex[:8]
+    with _CANCEL_LOCK:
+        _CANCEL_EVENTS[job_id] = threading.Event()
     database.create_job(job_id, job_type, total, time.time(), max_jobs=MAX_JOBS)
     return job_id
+
+
+def _is_cancelled(job_id: str) -> bool:
+    with _CANCEL_LOCK:
+        ev = _CANCEL_EVENTS.get(job_id)
+        return ev.is_set() if ev else False
+
+
+def _clear_cancel_event(job_id: str) -> None:
+    with _CANCEL_LOCK:
+        _CANCEL_EVENTS.pop(job_id, None)
+
+
+def _handle_shutdown(signum=None, frame=None) -> None:
+    with _CANCEL_LOCK:
+        active_ids = list(_CANCEL_EVENTS.keys())
+        for ev in _CANCEL_EVENTS.values():
+            ev.set()
+    now = time.time()
+    for jid in active_ids:
+        job = database.get_job(jid)
+        if job and job["status"] in ("running", "cancelling"):
+            last_line = job["lines"].splitlines()[-1] if job.get("lines") else "none"
+            database.update_job(
+                jid,
+                status="server_shutdown",
+                error=f"MCP server shut down after: {last_line}",
+                current_item=None,
+                finished_at=now,
+            )
+
+
+atexit.register(_handle_shutdown)
+signal.signal(signal.SIGTERM, _handle_shutdown)
+
+
+@mcp.tool()
+def cancel_job(job_id: str) -> str:
+    """Request clean cancellation of a running background job (marks status as 'user_cancelled' in DB)."""
+    database.init_db()
+    job = database.get_job(job_id)
+    if not job:
+        return f"Job '{job_id}' not found."
+    if job["status"] != "running":
+        last_line = job["lines"].splitlines()[-1] if job.get("lines") else "none"
+        return f"Job '{job_id}' is already '{job['status']}' (last operation: {last_line})."
+    with _CANCEL_LOCK:
+        ev = _CANCEL_EVENTS.get(job_id)
+        if ev:
+            ev.set()
+    database.update_job(job_id, status="cancelling")
+    return f"Cancellation requested for job '{job_id}'. Poll get_job_status(job_id='{job_id}') to see where it stopped."
 
 
 @mcp.tool()
@@ -94,27 +152,50 @@ def sync_emails(
     def _run() -> None:
         lines = []
         processed = succeeded = 0
+        last_success = "none"
         try:
             with client.IMAPConnectionManager() as mail:
                 if all_folders:
                     folders = client.list_folders(mail)
                     database.update_job(job_id, total=len(folders))
                     for f in folders:
+                        if _is_cancelled(job_id):
+                            database.update_job(
+                                job_id,
+                                status="user_cancelled",
+                                error=f"Cancelled by user after: {last_success}",
+                                current_item=None,
+                                finished_at=time.time(),
+                            )
+                            return
                         database.update_job(job_id, current_item=f)
                         client.sync_folder(mail, f, days=days)
                         processed += 1
                         succeeded += 1
+                        last_success = f
                         lines.append(f"{f} | synced (days={days})")
                         database.update_job(job_id, processed=processed, succeeded=succeeded, lines="\n".join(lines))
                 else:
                     target = "INBOX" if folder.upper() == "INBOX" else folder
+                    if _is_cancelled(job_id):
+                        database.update_job(
+                            job_id,
+                            status="user_cancelled",
+                            error=f"Cancelled by user after: {last_success}",
+                            current_item=None,
+                            finished_at=time.time(),
+                        )
+                        return
                     database.update_job(job_id, current_item=target)
                     client.sync_folder(mail, target, days=days)
+                    last_success = target
                     lines.append(f"{target} | synced (days={days})")
                     database.update_job(job_id, processed=1, succeeded=1, lines="\n".join(lines))
             database.update_job(job_id, status="completed", current_item=None, finished_at=time.time())
         except Exception as e:
             database.update_job(job_id, status="failed", error=str(e), current_item=None, finished_at=time.time())
+        finally:
+            _clear_cancel_event(job_id)
 
     threading.Thread(target=_run, daemon=True).start()
     target_desc = "all folders" if all_folders else ("INBOX" if folder.upper() == "INBOX" else folder)
@@ -249,9 +330,19 @@ def bulk_delete_emails(uids: list[int]) -> str:
     def _run() -> None:
         lines = []
         processed = succeeded = skipped = failed = 0
+        last_success = "none"
         try:
             with client.IMAPConnectionManager() as mail:
                 for uid in uids:
+                    if _is_cancelled(job_id):
+                        database.update_job(
+                            job_id,
+                            status="user_cancelled",
+                            error=f"Cancelled by user after: {last_success}",
+                            current_item=None,
+                            finished_at=time.time(),
+                        )
+                        return
                     database.update_job(job_id, current_item=f"UID {uid}")
                     email_data = database.get_email(uid)
                     if not email_data:
@@ -267,6 +358,7 @@ def bulk_delete_emails(uids: list[int]) -> str:
                             if client.delete_email(mail, email_data["folder"], uid):
                                 processed += 1
                                 succeeded += 1
+                                last_success = f"UID {uid} deleted"
                                 lines.append(f"{uid} | deleted")
                             else:
                                 processed += 1
@@ -288,6 +380,8 @@ def bulk_delete_emails(uids: list[int]) -> str:
             database.update_job(job_id, status="completed", current_item=None, finished_at=time.time())
         except Exception as e:
             database.update_job(job_id, status="failed", error=str(e), current_item=None, finished_at=time.time())
+        finally:
+            _clear_cancel_event(job_id)
 
     threading.Thread(target=_run, daemon=True).start()
     return f"Started bulk_delete job '{job_id}' for {len(uids)} emails. Poll with get_job_status(job_id='{job_id}') every ~30 seconds (longer for large batches)."
@@ -302,9 +396,19 @@ def bulk_move_emails(uids: list[int], target_folder: str) -> str:
     def _run() -> None:
         lines = []
         processed = succeeded = failed = 0
+        last_success = "none"
         try:
             with client.IMAPConnectionManager() as mail:
                 for uid in uids:
+                    if _is_cancelled(job_id):
+                        database.update_job(
+                            job_id,
+                            status="user_cancelled",
+                            error=f"Cancelled by user after: {last_success}",
+                            current_item=None,
+                            finished_at=time.time(),
+                        )
+                        return
                     database.update_job(job_id, current_item=f"UID {uid}")
                     email_data = database.get_email(uid)
                     if not email_data:
@@ -316,6 +420,7 @@ def bulk_move_emails(uids: list[int], target_folder: str) -> str:
                             if client.move_email(mail, email_data["folder"], uid, target_folder):
                                 processed += 1
                                 succeeded += 1
+                                last_success = f"UID {uid} moved -> {target_folder}"
                                 lines.append(f"{uid} | moved -> {target_folder}")
                             else:
                                 processed += 1
@@ -336,6 +441,8 @@ def bulk_move_emails(uids: list[int], target_folder: str) -> str:
             database.update_job(job_id, status="completed", current_item=None, finished_at=time.time())
         except Exception as e:
             database.update_job(job_id, status="failed", error=str(e), current_item=None, finished_at=time.time())
+        finally:
+            _clear_cancel_event(job_id)
 
     threading.Thread(target=_run, daemon=True).start()
     return f"Started bulk_move job '{job_id}' for {len(uids)} emails -> '{target_folder}'. Poll with get_job_status(job_id='{job_id}') every ~30 seconds (longer for large batches)."
