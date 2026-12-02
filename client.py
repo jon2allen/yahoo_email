@@ -208,7 +208,7 @@ def fetch_and_save_metadata(mail, folder_name, uids):
         
     uids_str = ','.join(str(u) for u in uids)
     # Fetch headers, size, and flags
-    status, data = mail.uid('fetch', uids_str, '(BODY.PEEK[HEADER] RFC822.SIZE FLAGS)')
+    status, data = mail.uid('fetch', uids_str, '(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID)] RFC822.SIZE FLAGS)')
     if status != 'OK' or not data:
         logging.error("Failed fetching metadata for UIDs: %s", uids_str)
         return
