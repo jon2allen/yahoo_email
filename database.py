@@ -202,7 +202,7 @@ def list_emails(folder_name=None, limit=50, offset=0, unread_only=False, since=N
             cursor.execute(f"SELECT COUNT(*) FROM emails WHERE {where_sql}", params)
             total = cursor.fetchone()[0]
 
-        query = f"SELECT uid, sender, subject, date, size, seen FROM emails WHERE {where_sql} ORDER BY date DESC, uid DESC LIMIT ? OFFSET ?"
+        query = f"SELECT uid, sender, subject, date, size, seen FROM emails WHERE {where_sql} ORDER BY (date = 'N/A') ASC, date DESC, uid DESC LIMIT ? OFFSET ?"
         cursor.execute(query, params + [limit, offset])
         rows = [dict(row) for row in cursor.fetchall()]
         return (rows, total) if return_total else rows
@@ -228,7 +228,7 @@ def search_emails(search_query="", folder_name=None, limit=50, offset=0, since=N
             cursor.execute(f"SELECT COUNT(*) FROM emails WHERE {where_sql}", params)
             total = cursor.fetchone()[0]
 
-        query = f"SELECT uid, sender, subject, date, size, seen FROM emails WHERE {where_sql} ORDER BY date DESC, uid DESC LIMIT ? OFFSET ?"
+        query = f"SELECT uid, sender, subject, date, size, seen FROM emails WHERE {where_sql} ORDER BY (date = 'N/A') ASC, date DESC, uid DESC LIMIT ? OFFSET ?"
         cursor.execute(query, params + [limit, offset])
         rows = [dict(row) for row in cursor.fetchall()]
         return (rows, total) if return_total else rows
@@ -315,6 +315,37 @@ def list_jobs(limit=20):
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM jobs ORDER BY started_at DESC LIMIT ?", (limit,))
         return [dict(row) for row in cursor.fetchall()]
+
+def run_readonly_sql(sql, limit=100):
+    cleaned = (sql or "").strip().rstrip(";").strip()
+    if not cleaned:
+        raise ValueError("SQL query cannot be empty.")
+    first_word = cleaned.split(None, 1)[0].upper()
+    if first_word not in ("SELECT", "WITH", "EXPLAIN"):
+        raise ValueError("Only read-only SELECT, WITH, or EXPLAIN queries are allowed.")
+
+    db_path = get_db_path()
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        conn.execute("PRAGMA query_only = ON")
+        cursor = conn.cursor()
+        cursor.execute(cleaned)
+        columns = [desc[0] for desc in (cursor.description or [])]
+        rows = cursor.fetchmany(limit + 1)
+        truncated = len(rows) > limit
+        total = None
+        if truncated:
+            rows = rows[:limit]
+            if first_word in ("SELECT", "WITH"):
+                try:
+                    total = conn.execute(f"SELECT COUNT(*) FROM ({cleaned})").fetchone()[0]
+                except Exception:
+                    pass
+        else:
+            total = len(rows)
+        return columns, rows, truncated, total
+    finally:
+        conn.close()
 
 
 def query_emails_where(folder, where_clause):

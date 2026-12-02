@@ -210,7 +210,9 @@ def _format_compact_emails(rows: list[dict], total: int, offset: int, folder: Op
     end = offset + len(rows)
     lines = [f"Total: {total} (showing {start}-{end}) | Last synced: {last_synced}"]
     for r in rows:
-        lines.append(f"{r['uid']} | {r.get('date', '')} | {r.get('sender', '')} | {r.get('subject', '')}")
+        size_str = f"{r['size']} B" if r.get('size') is not None else "N/A"
+        seen_str = "read" if r.get('seen') else "unread"
+        lines.append(f"{r['uid']} | {r.get('date', '')} | {size_str} | {seen_str} | {r.get('sender', '')} | {r.get('subject', '')}")
     return "\n".join(lines)
 
 
@@ -248,9 +250,27 @@ def search_emails(
     since: Optional[str] = None,
     before: Optional[str] = None,
     from_domain: Optional[str] = None,
+    sql: Optional[str] = None,
 ) -> str:
-    """Search cached emails in the local database (newest first, compact format)."""
+    """Search cached emails in the local database (newest first, compact format).
+    Use regular parameters (query, folder, from_domain, since, before, limit, offset) for basic lists.
+    Optionally pass sql (read-only SELECT/WITH) for aggregations or custom queries; returns a pipe-delimited table."""
     database.init_db()
+    if sql is not None:
+        try:
+            columns, rows, truncated, total = database.run_readonly_sql(sql, limit=limit)
+        except Exception as e:
+            return f"SQL error: {e}"
+        if not columns:
+            return "Query executed (no columns returned)."
+        total_str = f" of {total}" if total is not None else ""
+        header = f"Rows: {len(rows)}{total_str}{' (truncated to limit=' + str(limit) + ')' if truncated else ''}"
+        lines = [header, " | ".join(columns)]
+        for row in rows:
+            cells = [str(v).replace("\n", " ").replace("\r", " ") if v is not None else "NULL" for v in row]
+            lines.append(" | ".join(cells))
+        return "\n".join(lines)
+
     rows, total = database.search_emails(
         search_query=query,
         folder_name=folder,
