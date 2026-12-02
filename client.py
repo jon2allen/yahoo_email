@@ -206,18 +206,148 @@ def decode_mime_header(value, default="N/A"):
     except Exception:
         return str(value).replace('\n', ' ').replace('\r', ' ')
 
+def _tokenize_sexpr(s):
+    tokens = []
+    i = 0
+    n = len(s)
+    while i < n:
+        c = s[i]
+        if c in ' \t\r\n':
+            i += 1
+        elif c in '()':
+            tokens.append(c)
+            i += 1
+        elif c == '"':
+            j = i + 1
+            buf = []
+            while j < n:
+                if s[j] == '\\' and j + 1 < n:
+                    buf.append(s[j + 1])
+                    j += 2
+                elif s[j] == '"':
+                    break
+                else:
+                    buf.append(s[j])
+                    j += 1
+            tokens.append(''.join(buf))
+            i = j + 1
+        else:
+            j = i
+            while j < n and s[j] not in ' \t\r\n()':
+                j += 1
+            tok = s[i:j]
+            tokens.append(None if tok.upper() == 'NIL' else tok)
+            i = j
+    return tokens
+
+
+def _parse_sexpr(tokens, idx=0):
+    if idx >= len(tokens) or tokens[idx] != '(':
+        return None, idx
+    lst = []
+    idx += 1
+    while idx < len(tokens) and tokens[idx] != ')':
+        if tokens[idx] == '(':
+            sub, idx = _parse_sexpr(tokens, idx)
+            lst.append(sub)
+        else:
+            lst.append(tokens[idx])
+            idx += 1
+    return lst, idx + 1
+
+
+def _extract_attachments_from_bs(node, part_id="1"):
+    attachments = []
+    if not isinstance(node, list) or not node:
+        return attachments
+
+    # Multipart: first element is a list
+    if isinstance(node[0], list):
+        sub_idx = 1
+        for item in node:
+            if isinstance(item, list):
+                child_id = f"{part_id}.{sub_idx}" if '.' in part_id or part_id != "" else str(sub_idx)
+                attachments.extend(_extract_attachments_from_bs(item, child_id))
+                sub_idx += 1
+            else:
+                break
+        return attachments
+
+    # Leaf part: [type, subtype, params, id, desc, encoding, size, ...]
+    if len(node) >= 7 and isinstance(node[0], str) and isinstance(node[1], str):
+        ctype = f"{node[0].lower()}/{node[1].lower()}"
+        params = node[2] if isinstance(node[2], list) else []
+        try:
+            size = int(node[6]) if node[6] is not None else 0
+        except (ValueError, TypeError):
+            size = 0
+
+        filename = None
+        for k in range(0, len(params) - 1, 2):
+            if isinstance(params[k], str) and params[k].lower() == 'name' and isinstance(params[k + 1], str):
+                filename = params[k + 1]
+
+        # Check disposition (usually index 8 for non-text, 9 for text)
+        is_attachment = False
+        for disp_idx in (8, 9):
+            if disp_idx < len(node) and isinstance(node[disp_idx], list) and node[disp_idx]:
+                disp_type = node[disp_idx][0]
+                if isinstance(disp_type, str) and disp_type.lower() == 'attachment':
+                    is_attachment = True
+                if len(node[disp_idx]) > 1 and isinstance(node[disp_idx][1], list):
+                    dparams = node[disp_idx][1]
+                    for k in range(0, len(dparams) - 1, 2):
+                        if isinstance(dparams[k], str) and dparams[k].lower() == 'filename' and isinstance(dparams[k + 1], str):
+                            filename = dparams[k + 1]
+
+        if is_attachment or (filename and ctype not in ('text/plain', 'text/html')):
+            attachments.append({
+                'filename': decode_mime_header(filename, default='unnamed'),
+                'content_type': ctype,
+                'size': size,
+                'part_id': part_id,
+            })
+    return attachments
+
+
+def parse_bodystructure(envelope_info):
+    try:
+        idx = envelope_info.upper().find('BODYSTRUCTURE ')
+        if idx == -1:
+            return []
+        bs_str = envelope_info[idx + len('BODYSTRUCTURE '):]
+        tokens = _tokenize_sexpr(bs_str)
+        tree, _ = _parse_sexpr(tokens, 0)
+        if not tree:
+            return []
+        if isinstance(tree[0], list):
+            attachments = []
+            sub_idx = 1
+            for item in tree:
+                if isinstance(item, list):
+                    attachments.extend(_extract_attachments_from_bs(item, str(sub_idx)))
+                    sub_idx += 1
+                else:
+                    break
+            return attachments
+        return _extract_attachments_from_bs(tree, "1")
+    except Exception:
+        return []
+
+
 def fetch_and_save_metadata(mail, folder_name, uids):
     if folder_name.upper() == 'INBOX':
         folder_name = 'INBOX'
         
     uids_str = ','.join(str(u) for u in uids)
-    # Fetch headers, size, and flags
-    status, data = mail.uid('fetch', uids_str, '(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID)] RFC822.SIZE FLAGS)')
+    # Fetch headers, size, flags, and bodystructure
+    status, data = mail.uid('fetch', uids_str, '(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID)] RFC822.SIZE FLAGS BODYSTRUCTURE)')
     if status != 'OK' or not data:
         logging.error("Failed fetching metadata for UIDs: %s", uids_str)
         return
 
     emails_to_insert = []
+    attachments_to_insert = []
     
     for response_part in data:
         if isinstance(response_part, tuple) and len(response_part) >= 2:
@@ -247,7 +377,19 @@ def fetch_and_save_metadata(mail, folder_name, uids):
                     
                 raw_msg_id = msg.get("Message-ID")
                 msg_id = str(raw_msg_id) if raw_msg_id is not None else ""
-                
+
+                bs_attachments = parse_bodystructure(envelope_info)
+                for att in bs_attachments:
+                    attachments_to_insert.append({
+                        'email_uid': uid,
+                        'folder': folder_name,
+                        'sender': sender,
+                        'filename': att['filename'],
+                        'content_type': att['content_type'],
+                        'size': att['size'],
+                        'part_id': att['part_id'],
+                    })
+
                 emails_to_insert.append({
                     'uid': uid,
                     'message_id': msg_id,
@@ -256,10 +398,13 @@ def fetch_and_save_metadata(mail, folder_name, uids):
                     'subject': subject,
                     'date': send_date,
                     'size': size,
-                    'seen': seen
+                    'seen': seen,
+                    'has_attachments': 1 if bs_attachments else 0,
+                    'attachment_count': len(bs_attachments),
                 })
 
     database.insert_emails(emails_to_insert)
+    database.insert_synced_attachments(attachments_to_insert)
 
 def parse_body(msg):
     body_text = ""

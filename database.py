@@ -44,6 +44,16 @@ def init_db():
             conn.execute("ALTER TABLE emails ADD COLUMN vector_indexed INTEGER DEFAULT 0")
         except sqlite3.OperationalError:
             pass
+
+        try:
+            conn.execute("ALTER TABLE emails ADD COLUMN has_attachments INTEGER DEFAULT 0")
+        except sqlite3.OperationalError:
+            pass
+
+        try:
+            conn.execute("ALTER TABLE emails ADD COLUMN attachment_count INTEGER DEFAULT 0")
+        except sqlite3.OperationalError:
+            pass
             
         conn.execute("""
         CREATE TABLE IF NOT EXISTS attachments (
@@ -57,6 +67,11 @@ def init_db():
             size INTEGER
         )
         """)
+        try:
+            conn.execute("ALTER TABLE attachments ADD COLUMN part_id TEXT")
+        except sqlite3.OperationalError:
+            pass
+
         try:
             conn.execute("ALTER TABLE folders ADD COLUMN last_synced_at TEXT")
         except sqlite3.OperationalError:
@@ -134,10 +149,13 @@ def delete_emails_by_uids(folder_name, uids):
 def insert_emails(emails_data):
     if not emails_data:
         return
+    for row in emails_data:
+        row.setdefault('has_attachments', 0)
+        row.setdefault('attachment_count', 0)
     with get_connection() as conn:
         conn.executemany("""
-        INSERT INTO emails (uid, message_id, folder, sender, subject, date, size, seen)
-        VALUES (:uid, :message_id, :folder, :sender, :subject, :date, :size, :seen)
+        INSERT INTO emails (uid, message_id, folder, sender, subject, date, size, seen, has_attachments, attachment_count)
+        VALUES (:uid, :message_id, :folder, :sender, :subject, :date, :size, :seen, :has_attachments, :attachment_count)
         ON CONFLICT(uid) DO UPDATE SET
             message_id = excluded.message_id,
             folder = excluded.folder,
@@ -145,8 +163,25 @@ def insert_emails(emails_data):
             subject = excluded.subject,
             date = excluded.date,
             size = excluded.size,
-            seen = excluded.seen
+            seen = excluded.seen,
+            has_attachments = excluded.has_attachments,
+            attachment_count = excluded.attachment_count
         """, emails_data)
+        conn.commit()
+
+def insert_synced_attachments(attachments_rows):
+    if not attachments_rows:
+        return
+    uids = list({r['email_uid'] for r in attachments_rows})
+    with get_connection() as conn:
+        for i in range(0, len(uids), 999):
+            chunk = uids[i:i+999]
+            placeholders = ','.join('?' for _ in chunk)
+            conn.execute(f"DELETE FROM attachments WHERE email_uid IN ({placeholders}) AND filepath IS NULL", chunk)
+        conn.executemany("""
+        INSERT INTO attachments (email_uid, folder, sender, filename, content_type, filepath, size, part_id)
+        VALUES (:email_uid, :folder, :sender, :filename, :content_type, NULL, :size, :part_id)
+        """, attachments_rows)
         conn.commit()
 
 def update_email_seen(uid, seen):
