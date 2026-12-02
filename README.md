@@ -24,6 +24,36 @@ An offline-first, highly resilient Command Line Interface (CLI) client for Yahoo
 
 ## Setup & Configuration
 
+### Quick Setup (Interactive)
+
+Run `setup.py` to configure credentials, initialize the database, optionally set up cron resyncs, and launch the initial background sync:
+
+```text
+$ ./setup.py
+Enter your Yahoo email address (@yahoo.com): alex.doe@yahoo.com
+Enter your Yahoo App Password: 
+Saved credentials to /home/alex/yahoo_email/yahoo.txt (server: export.imap.mail.yahoo.com).
+Database initialized.
+
+Set up automatic cron resyncs (every 24h for all folders + hourly INBOX at :15)? [y/N]: y
+Updated crontab with:
+  0 2 * * * cd /home/alex/yahoo_email && ./yahoo_email_cli.py sync -a >> /home/alex/yahoo_email/sync_all.log 2>&1
+  15 * * * * cd /home/alex/yahoo_email && ./yahoo_email_cli.py sync -f INBOX -d 2 >> /home/alex/yahoo_email/sync_inbox.log 2>&1
+
+WARNING: Accounts with 100,000+ emails can take ~1 hour for the initial sync.
+         Full resyncs can take 30+ minutes.
+Start full background sync now? [y/N]: N
+Skipping initial sync.
+
+--- Manual Sync & Status Instructions ---
+  Full sync (all folders):      cd /home/alex/yahoo_email && ./yahoo_email_cli.py sync -a
+  Incremental INBOX sync (2d):  cd /home/alex/yahoo_email && ./yahoo_email_cli.py sync -f INBOX -d 2
+  Check DB sync status:         cd /home/alex/yahoo_email && ./db_inspect.py
+  Background sync log:          /home/alex/yahoo_email/sync.log
+```
+
+### Manual Setup
+
 1. **Clone/Copy Files**: Ensure all files are in a dedicated directory.
 2. **Create Credentials File**: Create a `yahoo.txt` file in the same directory containing:
    - Line 1: Your Yahoo email address
