@@ -109,6 +109,34 @@ def read_sync_settings(file_path=None):
 def is_attachment_caching_enabled(file_path=None):
     return read_sync_settings(file_path)["cache_attachments"]
 
+
+def _capability_set(mail):
+    caps = getattr(mail, 'capabilities', None) or ()
+    return {(c.decode('utf-8', errors='ignore') if isinstance(c, bytes) else str(c)).upper() for c in caps}
+
+
+def get_server_message_limit(mail, default=1000):
+    """Return server-advertised MESSAGELIMIT (RFC 9738), or default (1000)."""
+    for cap in _capability_set(mail):
+        if cap.startswith("MESSAGELIMIT="):
+            try:
+                return max(1, int(cap.split("=", 1)[1]))
+            except ValueError:
+                pass
+    return default
+
+
+def _uid_expunge(mail, uids_str):
+    """Expunge only specific UIDs via UIDPLUS (RFC 4315), falling back to full EXPUNGE."""
+    if "UIDPLUS" in _capability_set(mail):
+        try:
+            status, _ = mail.uid('expunge', str(uids_str))
+            if status == 'OK':
+                return
+        except Exception:
+            pass
+    mail.expunge()
+
 def list_folders(mail):
     status, folder_list = mail.list()
     folders = []
@@ -221,7 +249,8 @@ def sync_folder(mail, folder_name, days=None):
     # Fetch new UIDs in batches
     if new_uids:
         logging.info("Fetching metadata for %d new emails", len(new_uids))
-        batch_size = sync_settings["batch_size"]
+        msg_limit = get_server_message_limit(mail)
+        batch_size = min(sync_settings["batch_size"], msg_limit)
         cache_atts = sync_settings["cache_attachments"]
         use_noop = sync_settings["noop"]
         for i in range(0, len(new_uids), batch_size):
@@ -586,7 +615,7 @@ def move_email(mail, source_folder, uid, destination_folder):
     status, data = mail.uid('copy', str(uid), destination_folder)
     if status == 'OK':
         mail.uid('store', str(uid), '+FLAGS', '\\Deleted')
-        mail.uid('expunge')
+        _uid_expunge(mail, str(uid))
         with database.get_connection() as conn:
             conn.execute("UPDATE OR REPLACE emails SET folder = ? WHERE folder = ? AND uid = ?", (destination_folder, source_folder, uid))
             conn.commit()
@@ -608,35 +637,42 @@ def move_emails_batch(mail, source_folder, uids, destination_folder):
         _set_last_error(f"select('{source_folder}') failed: {status} {data}")
         return False
 
-    uids_str = ','.join(str(u) for u in uids)
-    try:
-        status, data = mail.uid('move', uids_str, destination_folder)
-        if status == 'OK':
-            with database.get_connection() as conn:
-                placeholders = ','.join('?' for _ in uids)
-                conn.execute(
-                    f"UPDATE OR REPLACE emails SET folder = ? WHERE folder = ? AND uid IN ({placeholders})",
-                    [destination_folder, source_folder] + list(uids),
-                )
-                conn.commit()
-            return True
-    except Exception:
-        pass
+    msg_limit = get_server_message_limit(mail)
+    uid_list = list(uids)
+    for idx in range(0, len(uid_list), msg_limit):
+        sub_uids = uid_list[idx:idx + msg_limit]
+        uids_str = ','.join(str(u) for u in sub_uids)
+        moved_sub = False
+        try:
+            status, data = mail.uid('move', uids_str, destination_folder)
+            if status == 'OK':
+                with database.get_connection() as conn:
+                    placeholders = ','.join('?' for _ in sub_uids)
+                    conn.execute(
+                        f"UPDATE OR REPLACE emails SET folder = ? WHERE folder = ? AND uid IN ({placeholders})",
+                        [destination_folder, source_folder] + sub_uids,
+                    )
+                    conn.commit()
+                moved_sub = True
+        except Exception:
+            pass
 
-    status, data = mail.uid('copy', uids_str, destination_folder)
-    if status == 'OK':
-        mail.uid('store', uids_str, '+FLAGS', '\\Deleted')
-        mail.uid('expunge')
-        with database.get_connection() as conn:
-            placeholders = ','.join('?' for _ in uids)
-            conn.execute(
-                f"UPDATE OR REPLACE emails SET folder = ? WHERE folder = ? AND uid IN ({placeholders})",
-                [destination_folder, source_folder] + list(uids),
-            )
-            conn.commit()
-        return True
-    _set_last_error(f"batch copy to '{destination_folder}' failed: {status} {data}")
-    return False
+        if not moved_sub:
+            status, data = mail.uid('copy', uids_str, destination_folder)
+            if status == 'OK':
+                mail.uid('store', uids_str, '+FLAGS', '\\Deleted')
+                _uid_expunge(mail, uids_str)
+                with database.get_connection() as conn:
+                    placeholders = ','.join('?' for _ in sub_uids)
+                    conn.execute(
+                        f"UPDATE OR REPLACE emails SET folder = ? WHERE folder = ? AND uid IN ({placeholders})",
+                        [destination_folder, source_folder] + sub_uids,
+                    )
+                    conn.commit()
+            else:
+                _set_last_error(f"batch copy to '{destination_folder}' failed: {status} {data}")
+                return False
+    return True
 
 def delete_email(mail, folder_name, uid):
     if folder_name.upper() == 'INBOX':
@@ -655,8 +691,9 @@ def delete_email(mail, folder_name, uid):
         status, data = mail.select(folder_name)
         if status == 'OK':
             mail.uid('store', str(uid), '+FLAGS', '\\Deleted')
-            mail.uid('expunge')
+            _uid_expunge(mail, str(uid))
             with database.get_connection() as conn:
+                conn.execute("DELETE FROM attachments WHERE folder = ? AND email_uid = ? AND filepath IS NULL", (folder_name, uid))
                 conn.execute("DELETE FROM emails WHERE folder = ? AND uid = ?", (folder_name, uid))
                 conn.commit()
             return True
@@ -835,6 +872,8 @@ def export_to_mbox(
                     trash_folder = f
                     break
 
+        msg_limit = get_server_message_limit(mail)
+        batch_size = min(max(1, batch_size), msg_limit)
         for folder_name, uids in uids_by_folder.items():
             if not uids:
                 continue
@@ -970,6 +1009,7 @@ def bulk_move_emails(mail, source_folder, uids, destination_folder, batch_size=1
         return 0
 
     moved = 0
+    batch_size = min(max(1, batch_size), get_server_message_limit(mail))
     uid_list = [str(u) for u in uids]
     for i in range(0, len(uid_list), batch_size):
         chunk = uid_list[i:i + batch_size]
@@ -979,8 +1019,8 @@ def bulk_move_emails(mail, source_folder, uids, destination_folder, batch_size=1
             with database.get_connection() as conn:
                 placeholders = ','.join('?' for _ in chunk)
                 conn.execute(
-                    f"UPDATE emails SET folder = ? WHERE uid IN ({placeholders})",
-                    [destination_folder] + chunk,
+                    f"UPDATE OR REPLACE emails SET folder = ? WHERE folder = ? AND uid IN ({placeholders})",
+                    [destination_folder, source_folder] + [int(u) for u in chunk],
                 )
                 conn.commit()
             moved += len(chunk)
