@@ -136,7 +136,13 @@ Fetches and displays the full text of the email. Automatically caches it locally
 
 # Delete email (moves to Trash)
 ./yahoo_email_cli.py delete <UID>
+
+# Bulk move emails matching a SQL WHERE clause (capped at 9,000 per run unless --batch)
+./yahoo_email_cli.py bulk-move --where "date < '2023-01-01'" --to "Archive" --dry-run
+./yahoo_email_cli.py bulk-move -f INBOX --where "sender LIKE '%@old-domain.com'" --to "Archive" --batch --batch-delay 5 -y
 ```
+
+`bulk-move` selects emails by a SQL `WHERE` clause against the local DB. By default it caps at 9,000 emails per run; `--batch` processes all matches in 9,000-email chunks with an optional `--batch-delay` (seconds) pause between chunks. `--dry-run` previews the match count and a sample without moving anything.
 
 ### 6. Inspect Database
 Check sync stats or run custom SQL commands:
@@ -196,7 +202,7 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 | `move_email` | Move an email by `uid` to `target_folder`. |
 | `delete_email` | Delete an email by `uid` (moves to Trash; permanent delete requires `--allow-permanent-delete`). |
 | `bulk_delete_emails` | Start a background job to delete multiple emails by `uids` (reports already-in-Trash items as `skipped` and surfaces IMAP errors). Returns a `job_id` for polling. |
-| `bulk_move_emails` | Start a background job to move multiple emails by `uids` to `target_folder`. Returns a `job_id` for polling. |
+| `bulk_move_emails` | Start a background job to move multiple emails by an explicit `uids` list to `target_folder`. Capped at 9,000 emails per call (unlike the CLI `bulk-move`, which selects by SQL `WHERE` and can batch beyond 9,000). Returns a `job_id` for polling. |
 | `get_job_status` | Check status, progress, ETA, current item, and per-item results of a background job (`sync_emails`, `bulk_delete_emails`, `bulk_move_emails`). |
 | `list_jobs` | List recent background jobs (persisted in SQLite, up to 100 kept). |
 | `cancel_job` | Request clean cancellation of a running background job (marks status as `user_cancelled` in SQLite with the last successful operation). |
