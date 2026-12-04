@@ -252,6 +252,8 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 | `list_jobs` | List recent background jobs (persisted in SQLite, up to 100 kept). |
 | `cancel_job` | Request clean cancellation of a running background job (marks status as `user_cancelled` in SQLite with the last successful operation). |
 
+> **Note on Moves & UIDs:** Moving an email in IMAP assigns it a **new UID** in the destination folder. `move_email` and `bulk_move_emails` remove the old `(source_folder, uid)` rows from the local SQLite cache; run a quick incremental sync on the destination folder (`./yahoo_email_cli.py sync -f <folder> -d 1` or `sync_emails(folder="<folder>", days=1)`) to pull the new destination UIDs into the local cache.
+
 ### Stdio Transport (Default)
 ```bash
 ./mcp_server.py
