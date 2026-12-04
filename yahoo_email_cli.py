@@ -321,6 +321,7 @@ def main():
     bulk_move_parser.add_argument("--where", required=True, help="SQL WHERE clause (e.g. \"date < '2023-01-01'\")")
     bulk_move_parser.add_argument("--dry-run", action="store_true", help="Preview matching count and sample without moving")
     bulk_move_parser.add_argument("--batch", action="store_true", help="Process all matches in chunks of 9,000 instead of capping at 9,000")
+    bulk_move_parser.add_argument("--batch-delay", type=int, default=5, help="Seconds to pause between 9,000-email batches (default: 5)")
     bulk_move_parser.add_argument("--yes", "-y", action="store_true", help="Skip confirmation prompt")
     
     delete_parser = subparsers.add_parser("delete", help="Delete email")
@@ -405,6 +406,9 @@ def main():
                 if total_chunks > 1:
                     print(f"Batch {chunk_num}/{total_chunks}: moving {len(chunk):,} email(s)...")
                 total_moved += client.bulk_move_emails(mail, args.folder, [m["uid"] for m in chunk], args.destination)
+                if chunk_num < total_chunks and args.batch_delay > 0:
+                    print(f"Pausing {args.batch_delay}s before next batch...")
+                    time.sleep(args.batch_delay)
         print(f"Done. Moved {total_moved:,} email(s) to '{args.destination}'.")
     elif args.command == "delete":
         delete_cmd(args.uid)
