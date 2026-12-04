@@ -218,53 +218,279 @@ def folders_cmd():
     except Exception as e:
         print(f"Error: {e}")
 
-def export_mbox_cmd(output_path, folder=None, sql=None, batch_size=25, delete_after=False):
+def export_mbox_cmd(output_path, folder=None, where_clause=None, sql=None, batch_size=25, delete_after=False, dry_run=False):
     database.init_db()
-    if not folder and not sql:
-        print("Error: Provide either --folder or --sql.")
+    try:
+        res = database.resolve_archive_targets(folder=folder, where_clause=where_clause, sql_query=sql)
+    except (ValueError, LookupError) as e:
+        print(f"Error: {e}")
+        sys.exit(1)
+
+    total = res["matched_total"]
+    uids_by_folder = res["uids_by_folder"]
+    target_folder = res["folder"]
+
+    if dry_run:
+        print(f"[Dry Run] Matched {total:,} email(s) across {len(uids_by_folder)} folder(s) -> '{output_path}'")
+        for fname, fuids in uids_by_folder.items():
+            print(f"  - {fname}: {len(fuids):,} email(s)")
+        if res["oldest"] and res["newest"]:
+            print(f"  Oldest: {res['oldest']['date']} | {res['oldest']['sender']} | {res['oldest']['subject']}")
+            print(f"  Newest: {res['newest']['date']} | {res['newest']['sender']} | {res['newest']['subject']}")
         return
 
-    uids_by_folder = {}
-    with database.get_connection() as conn:
-        if sql:
-            cols, rows, _, _ = database.run_readonly_sql(sql, limit=1_000_000)
-            if "uid" not in cols:
-                print("Error: SQL query must select the 'uid' column.")
-                return
-            uid_idx = cols.index("uid")
-            uids = [int(r[uid_idx]) for r in rows]
-            for i in range(0, len(uids), 999):
-                chunk = uids[i:i+999]
-                placeholders = ",".join("?" for _ in chunk)
-                for row in conn.execute(f"SELECT uid, folder FROM emails WHERE uid IN ({placeholders})", chunk):
-                    uids_by_folder.setdefault(row["folder"], []).append(row["uid"])
-        else:
-            target = "INBOX" if folder.upper() == "INBOX" else folder
-            rows = conn.execute("SELECT uid FROM emails WHERE folder = ? ORDER BY uid ASC", (target,)).fetchall()
-            if rows:
-                uids_by_folder[target] = [r["uid"] for r in rows]
-
-    total = sum(len(v) for v in uids_by_folder.values())
-    if total == 0:
-        print("No matching emails found in local cache.")
+    if total == 0 and res["is_criteria_based"] and not target_folder:
+        print("No matching emails found for criteria (0 exported).")
         return
 
-    print(f"Exporting {total:,} emails to '{output_path}' (delete_after={delete_after})...")
+    print(f"Exporting {total:,} email(s) to '{output_path}' (delete_after={delete_after})...")
     max_retries = 30
     for attempt in range(1, max_retries + 1):
         try:
             with client.IMAPConnectionManager() as mail:
                 exported, skipped = client.export_to_mbox(
-                    mail, uids_by_folder, output_path, batch_size=batch_size, delete_after=delete_after
+                    mail,
+                    uids_by_folder,
+                    output_path,
+                    batch_size=batch_size,
+                    delete_after=delete_after,
+                    verify_folder=target_folder,
                 )
             print(f"Export complete: {exported:,} exported, {skipped:,} skipped (already in mbox).")
             return
+        except LookupError as e:
+            print(f"Error: {e}")
+            sys.exit(1)
         except (imaplib.IMAP4.abort, imaplib.IMAP4.error, ConnectionError, OSError, ssl.SSLError) as e:
             print(f"Connection dropped (attempt {attempt}/{max_retries}): {e}")
             if attempt < max_retries:
                 time.sleep(5)
             else:
                 print("Max retries reached. Export failed.")
+                sys.exit(1)
+
+
+def _format_selector_summary(d):
+    parts = []
+    if d.get("folder"):
+        parts.append(f"folder={d['folder']}")
+    if d.get("where_clause"):
+        parts.append(f"where=({d['where_clause']})")
+    if d.get("sql_query"):
+        parts.append(f"sql=({d['sql_query']})")
+    return " ".join(parts) if parts else "<none>"
+
+
+def _scan_mbox_ids_local(output_path):
+    import mailbox
+    if not os.path.exists(output_path):
+        return set()
+    mbox = mailbox.mbox(output_path, create=False)
+    try:
+        return {client._message_dedup_key(msg) for msg in mbox}
+    finally:
+        mbox.close()
+
+
+def run_archive_def_once(name, dry_run=False):
+    """Execute one named archive definition. Raises LookupError/ValueError/RuntimeError on failure."""
+    def_row = database.get_export_def(name, include_cache=True)
+    if not def_row:
+        raise LookupError(f"Archive definition '{name}' not found.")
+
+    output_path = def_row["output_path"]
+    known_ids, cache_hit = database.load_validated_msgid_cache(def_row)
+    res = database.resolve_archive_targets(
+        folder=def_row["folder"],
+        where_clause=def_row["where_clause"],
+        sql_query=def_row["sql_query"],
+        known_msg_ids=known_ids if cache_hit else None,
+    )
+
+    matched_total = res["matched_total"]
+    to_fetch = res["to_fetch_total"]
+    pre_skipped = res["pre_skipped"]
+    verify_folder = res["folder"]
+
+    if dry_run:
+        cache_state = "valid" if cache_hit else "rebuild needed"
+        print(
+            f"[Dry Run] Archive '{name}' -> '{output_path}': "
+            f"{matched_total:,} matched, {pre_skipped:,} pre-skipped via cache ({cache_state}), "
+            f"{to_fetch:,} to fetch."
+        )
+        if res["oldest"] and res["newest"]:
+            print(f"  Oldest: {res['oldest']['date']} | {res['oldest']['sender']} | {res['oldest']['subject']}")
+            print(f"  Newest: {res['newest']['date']} | {res['newest']['sender']} | {res['newest']['subject']}")
+        return 0, pre_skipped
+
+    # Fast path for criteria-only archives with 0 unexported matches and no server folder check required
+    if to_fetch == 0 and not verify_folder:
+        final_ids = known_ids if cache_hit else _scan_mbox_ids_local(output_path)
+        database.record_export_def_run(name, 0, output_path, msgid_set=final_ids)
+        print(
+            f"Archive '{name}' up to date: 0 exported, {pre_skipped:,} already archived "
+            f"(cache={'hit' if cache_hit else 'initialized'})."
+        )
+        return 0, pre_skipped
+
+    print(
+        f"Running archive '{name}' -> '{output_path}' "
+        f"({to_fetch:,} candidate(s) to fetch, {pre_skipped:,} pre-skipped, cache={'hit' if cache_hit else 'miss'})..."
+    )
+    max_retries = 30
+    for attempt in range(1, max_retries + 1):
+        try:
+            with client.IMAPConnectionManager() as mail:
+                exported, imap_skipped, updated_ids = client.export_to_mbox(
+                    mail,
+                    res["uids_by_folder"],
+                    output_path,
+                    batch_size=def_row["batch_size"],
+                    delete_after=bool(def_row["delete_after"]),
+                    known_msg_ids=known_ids if cache_hit else None,
+                    archive_label=name,
+                    verify_folder=verify_folder,
+                    return_ids=True,
+                )
+            total_skipped = pre_skipped + imap_skipped
+            database.record_export_def_run(name, exported, output_path, msgid_set=updated_ids)
+            print(
+                f"Archive '{name}' complete: {exported:,} exported, "
+                f"{total_skipped:,} skipped ({pre_skipped:,} DB cache + {imap_skipped:,} mbox)."
+            )
+            return exported, total_skipped
+        except LookupError:
+            raise
+        except (imaplib.IMAP4.abort, imaplib.IMAP4.error, ConnectionError, OSError, ssl.SSLError) as e:
+            print(f"Connection dropped on '{name}' (attempt {attempt}/{max_retries}): {e}")
+            if attempt < max_retries:
+                time.sleep(5)
+            else:
+                raise RuntimeError(f"Max retries reached while running archive '{name}': {e}") from e
+
+
+def archive_cmd(args):
+    database.init_db()
+    sub = args.archive_action
+    if sub == "add":
+        try:
+            created = database.create_export_def(
+                name=args.name,
+                output_path=args.output,
+                folder=args.folder,
+                where_clause=args.where,
+                sql_query=args.sql,
+                batch_size=args.batch_size,
+                delete_after=args.delete_after,
+                enabled=not args.disabled,
+            )
+            print(f"Created archive definition '{created['name']}' -> {created['output_path']}")
+        except Exception as e:
+            print(f"Error: {e}")
+            sys.exit(1)
+    elif sub == "list":
+        defs = database.list_export_defs()
+        if not defs:
+            print("No archive definitions configured.")
+            return
+        print(
+            f"{'Name':<24} | {'Enabled':<7} | {'Runs':<5} | {'Last Run':<19} | "
+            f"{'DelAfter':<8} | {'Cache':<5} | {'Selector'} -> {'Output'}"
+        )
+        print("-" * 135)
+        for d in defs:
+            en = "yes" if d["enabled"] else "no"
+            da = "yes" if d["delete_after"] else "no"
+            ca = "yes" if d["has_cache"] else "no"
+            lr = d["last_run_at"] or "never"
+            sel = _format_selector_summary(d)
+            print(
+                f"{d['name']:<24} | {en:<7} | {d['run_count']:<5} | {lr:<19} | "
+                f"{da:<8} | {ca:<5} | {sel} -> {d['output_path']}"
+            )
+    elif sub == "show":
+        d = database.get_export_def(args.name, include_cache=True)
+        if not d:
+            print(f"Error: Archive definition '{args.name}' not found.")
+            sys.exit(1)
+        known_ids, cache_hit = database.load_validated_msgid_cache(d)
+        disk_exists = os.path.exists(d["output_path"])
+        disk_size = os.path.getsize(d["output_path"]) if disk_exists else 0
+        cached_count = len(d["msgid_cache"].splitlines()) if d.get("msgid_cache") else 0
+        print(f"Name:             {d['name']}")
+        print(f"Output path:      {d['output_path']} ({'exists' if disk_exists else 'not created yet'}, {disk_size:,} bytes)")
+        print(f"Enabled:          {'yes' if d['enabled'] else 'no'}")
+        print(f"Folder:           {d['folder'] or '<any>'}")
+        print(f"Where clause:     {d['where_clause'] or '<none>'}")
+        print(f"SQL query:        {d['sql_query'] or '<none>'}")
+        print(f"Batch size:       {d['batch_size']}")
+        print(f"Delete after:     {'yes' if d['delete_after'] else 'no'}")
+        print(f"Run count:        {d['run_count']}")
+        print(f"Last run at:      {d['last_run_at'] or 'never'} (last exported: {d['last_exported_count']})")
+        print(f"MsgID cache:      {cached_count:,} ID(s) ({'valid' if cache_hit and d.get('msgid_cache') is not None else 'unpopulated/stale'})")
+    elif sub == "edit":
+        fields = {}
+        if args.output is not None:
+            fields["output_path"] = args.output
+        if args.clear_folder:
+            fields["folder"] = None
+        elif args.folder is not None:
+            fields["folder"] = args.folder
+        if args.clear_where:
+            fields["where_clause"] = None
+        elif args.where is not None:
+            fields["where_clause"] = args.where
+        if args.clear_sql:
+            fields["sql_query"] = None
+        elif args.sql is not None:
+            fields["sql_query"] = args.sql
+        if args.batch_size is not None:
+            fields["batch_size"] = args.batch_size
+        if args.delete_after is not None:
+            fields["delete_after"] = args.delete_after
+        if args.enabled is not None:
+            fields["enabled"] = args.enabled
+        if not fields:
+            print("Error: Provide at least one field to update.")
+            sys.exit(1)
+        try:
+            updated = database.update_export_def(args.name, **fields)
+            print(f"Updated archive definition '{updated['name']}'.")
+        except (LookupError, ValueError) as e:
+            print(f"Error: {e}")
+            sys.exit(1)
+    elif sub == "delete":
+        if database.delete_export_def(args.name):
+            print(f"Deleted archive definition '{args.name}' (any existing .mbox file on disk was left untouched).")
+        else:
+            print(f"Error: Archive definition '{args.name}' not found.")
+            sys.exit(1)
+    elif sub == "run":
+        if not args.name and not args.all:
+            print("Error: Specify an archive definition <name> or pass --all.")
+            sys.exit(1)
+        if args.name and args.all:
+            print("Error: Specify either <name> or --all, not both.")
+            sys.exit(1)
+
+        targets = [args.name] if args.name else [d["name"] for d in database.list_export_defs(only_enabled=True)]
+        if not targets:
+            print("No enabled archive definitions to run.")
+            return
+
+        failures = 0
+        for t_name in targets:
+            try:
+                run_archive_def_once(t_name, dry_run=args.dry_run)
+            except Exception as e:
+                failures += 1
+                print(f"Error running archive '{t_name}': {e}")
+        if failures:
+            sys.exit(1)
+    else:
+        print("Error: Specify an archive action (add, list, show, edit, delete, run).")
+        sys.exit(1)
 
 def import_mbox_cmd(input_path, target_folder):
     if not os.path.exists(input_path):
@@ -329,12 +555,61 @@ def main():
     
     subparsers.add_parser("folders", help="List all folders on the Yahoo Mail server")
 
-    export_parser = subparsers.add_parser("export-mbox", help="Export emails to a standard mbox file")
+    export_parser = subparsers.add_parser("export-mbox", help="Export emails (ad hoc) to a standard mbox file")
     export_parser.add_argument("--output", "-o", required=True, help="Output .mbox file path")
     export_parser.add_argument("--folder", "-f", help="Folder to export")
-    export_parser.add_argument("--sql", help="Read-only SQL query returning 'uid' column to export")
+    export_parser.add_argument("--where", help="SQL WHERE clause against emails table (e.g. \"date < '2023-01-01'\")")
+    export_parser.add_argument("--sql", help="Read-only SQL query returning (folder, uid) columns to export")
     export_parser.add_argument("--batch-size", type=int, default=25, help="IMAP fetch batch size (default: 25)")
     export_parser.add_argument("--delete-after", action="store_true", help="Move exported emails to Trash after saving")
+    export_parser.add_argument("--dry-run", action="store_true", help="Preview matching count and date range without exporting")
+
+    archive_parser = subparsers.add_parser(
+        "archive",
+        aliases=["export-def"],
+        help="Manage and run named recurring archive definitions",
+    )
+    archive_sub = archive_parser.add_subparsers(dest="archive_action", help="Archive subcommands")
+
+    arch_add = archive_sub.add_parser("add", help="Create a named recurring archive definition")
+    arch_add.add_argument("name", help="Unique archive definition name (e.g. '2020-inbox' or 'receipts/amazon')")
+    arch_add.add_argument("--output", "-o", required=True, help="Target .mbox file path")
+    arch_add.add_argument("--folder", "-f", help="Source folder filter")
+    arch_add.add_argument("--where", help="SQL WHERE filter (e.g. \"sender LIKE '%@amazon.com%'\")")
+    arch_add.add_argument("--sql", help="Read-only SQL query returning (folder, uid)")
+    arch_add.add_argument("--batch-size", type=int, default=25, help="IMAP fetch batch size (default: 25)")
+    arch_add.add_argument("--delete-after", action="store_true", help="Move archived emails to Trash on Yahoo and preserve catalog under @archive/<name>")
+    arch_add.add_argument("--disabled", action="store_true", help="Create in disabled state (skipped by 'archive run --all')")
+
+    archive_sub.add_parser("list", help="List all saved archive definitions")
+
+    arch_show = archive_sub.add_parser("show", help="Show details of a saved archive definition")
+    arch_show.add_argument("name", help="Archive definition name")
+
+    arch_edit = archive_sub.add_parser("edit", help="Modify an existing archive definition")
+    arch_edit.add_argument("name", help="Archive definition name")
+    arch_edit.add_argument("--output", "-o", help="New target .mbox file path")
+    arch_edit.add_argument("--folder", "-f", help="New source folder filter")
+    arch_edit.add_argument("--clear-folder", action="store_true", help="Clear folder filter")
+    arch_edit.add_argument("--where", help="New SQL WHERE filter")
+    arch_edit.add_argument("--clear-where", action="store_true", help="Clear WHERE filter")
+    arch_edit.add_argument("--sql", help="New read-only SQL query")
+    arch_edit.add_argument("--clear-sql", action="store_true", help="Clear SQL query")
+    arch_edit.add_argument("--batch-size", type=int, help="New IMAP fetch batch size")
+    del_grp = arch_edit.add_mutually_exclusive_group()
+    del_grp.add_argument("--delete-after", dest="delete_after", action="store_true", default=None, help="Enable delete-after")
+    del_grp.add_argument("--no-delete-after", dest="delete_after", action="store_false", help="Disable delete-after")
+    en_grp = arch_edit.add_mutually_exclusive_group()
+    en_grp.add_argument("--enable", dest="enabled", action="store_true", default=None, help="Enable definition")
+    en_grp.add_argument("--disable", dest="enabled", action="store_false", help="Disable definition")
+
+    arch_del = archive_sub.add_parser("delete", help="Explicitly delete a saved archive definition")
+    arch_del.add_argument("name", help="Archive definition name")
+
+    arch_run = archive_sub.add_parser("run", help="Execute a named archive definition (or --all enabled)")
+    arch_run.add_argument("name", nargs="?", help="Archive definition name")
+    arch_run.add_argument("--all", "-a", action="store_true", help="Run all enabled archive definitions")
+    arch_run.add_argument("--dry-run", action="store_true", help="Preview matches and cache status without exporting")
 
     import_parser = subparsers.add_parser("import-mbox", help="Import an mbox file back into a Yahoo Mail folder")
     import_parser.add_argument("--input", "-i", required=True, help="Input .mbox file path")
@@ -421,7 +696,17 @@ def main():
             if not ok:
                 sys.exit(1)
     elif args.command == "export-mbox":
-        export_mbox_cmd(args.output, folder=args.folder, sql=args.sql, batch_size=args.batch_size, delete_after=args.delete_after)
+        export_mbox_cmd(
+            args.output,
+            folder=args.folder,
+            where_clause=args.where,
+            sql=args.sql,
+            batch_size=args.batch_size,
+            delete_after=args.delete_after,
+            dry_run=args.dry_run,
+        )
+    elif args.command in ("archive", "export-def"):
+        archive_cmd(args)
     elif args.command == "import-mbox":
         import_mbox_cmd(args.input, args.folder)
     else:

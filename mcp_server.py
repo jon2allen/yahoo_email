@@ -648,6 +648,319 @@ def bulk_move_emails(uids: list[int], target_folder: str, folder: Optional[str] 
     return f"Started bulk_move job '{job_id}' for {len(uids)} emails -> '{target_folder}'. Poll with get_job_status(job_id='{job_id}') every ~30 seconds (longer for large batches)."
 
 
+def _scan_mbox_ids_for_mcp(output_path: str) -> set[str]:
+    import mailbox
+    if not os.path.exists(output_path):
+        return set()
+    mbox = mailbox.mbox(output_path, create=False)
+    try:
+        return {client._message_dedup_key(msg) for msg in mbox}
+    finally:
+        mbox.close()
+
+
+@mcp.tool()
+def list_archive_defs() -> str:
+    """List all saved recurring archive definitions and their run/cache status."""
+    database.init_db()
+    defs = database.list_export_defs()
+    if not defs:
+        return "No archive definitions configured."
+    header = "name | enabled | runs | last_run | last_exported | delete_after | cache | folder | where | sql | output_path"
+    rows = [header]
+    for d in defs:
+        rows.append(
+            f"{d['name']} | {'yes' if d['enabled'] else 'no'} | {d['run_count']} | "
+            f"{d['last_run_at'] or 'never'} | {d['last_exported_count']} | "
+            f"{'yes' if d['delete_after'] else 'no'} | {'yes' if d['has_cache'] else 'no'} | "
+            f"{d['folder'] or ''} | {d['where_clause'] or ''} | {d['sql_query'] or ''} | {d['output_path']}"
+        )
+    return "\n".join(rows)
+
+
+@mcp.tool()
+def save_archive_def(
+    name: str,
+    output_path: Optional[str] = None,
+    folder: Optional[str] = None,
+    where_clause: Optional[str] = None,
+    sql_query: Optional[str] = None,
+    batch_size: Optional[int] = None,
+    delete_after: Optional[bool] = None,
+    enabled: Optional[bool] = None,
+) -> str:
+    """Create or update a named recurring archive definition in SQLite."""
+    database.init_db()
+    existing = database.get_export_def(name, include_cache=False)
+    try:
+        if not existing:
+            if not output_path:
+                return "Error: output_path is required when creating a new archive definition."
+            created = database.create_export_def(
+                name=name,
+                output_path=output_path,
+                folder=folder,
+                where_clause=where_clause,
+                sql_query=sql_query,
+                batch_size=batch_size if batch_size is not None else 25,
+                delete_after=bool(delete_after),
+                enabled=True if enabled is None else bool(enabled),
+            )
+            return f"Created archive definition '{created['name']}' -> {created['output_path']}"
+
+        fields: dict = {}
+        if output_path is not None:
+            fields["output_path"] = output_path
+        if folder is not None:
+            fields["folder"] = folder or None
+        if where_clause is not None:
+            fields["where_clause"] = where_clause or None
+        if sql_query is not None:
+            fields["sql_query"] = sql_query or None
+        if batch_size is not None:
+            fields["batch_size"] = batch_size
+        if delete_after is not None:
+            fields["delete_after"] = delete_after
+        if enabled is not None:
+            fields["enabled"] = enabled
+        updated = database.update_export_def(name, **fields)
+        return f"Updated archive definition '{updated['name']}' -> {updated['output_path']}"
+    except (ValueError, LookupError) as e:
+        return f"Error: {e}"
+
+
+@mcp.tool()
+def delete_archive_def(name: str) -> str:
+    """Explicitly delete a saved archive definition (leaves any .mbox file on disk intact)."""
+    database.init_db()
+    if database.delete_export_def(name):
+        return f"Deleted archive definition '{name}'."
+    return f"Archive definition '{name}' not found."
+
+
+@mcp.tool()
+def export_mbox_adhoc(
+    output_path: str,
+    folder: Optional[str] = None,
+    where_clause: Optional[str] = None,
+    sql_query: Optional[str] = None,
+    batch_size: int = 25,
+    delete_after: bool = False,
+    dry_run: bool = False,
+) -> str:
+    """Export emails ad hoc to an .mbox file (background job unless dry_run=True)."""
+    database.init_db()
+    try:
+        res = database.resolve_archive_targets(folder=folder, where_clause=where_clause, sql_query=sql_query)
+    except (ValueError, LookupError) as e:
+        return f"Error: {e}"
+
+    total = res["matched_total"]
+    if dry_run:
+        return (
+            f"[Dry Run] Matched {total} email(s) across {len(res['uids_by_folder'])} folder(s) -> '{output_path}'."
+        )
+
+    if total == 0 and res["is_criteria_based"] and not res["folder"]:
+        return "No matching emails found for criteria (0 exported)."
+
+    job_id = _create_job(f"export_mbox -> {output_path}", total)
+
+    def _run() -> None:
+        processed = exported_acc = skipped_acc = 0
+
+        def _on_progress(processed_delta: int, exported_delta: int, skipped_delta: int, folder_name: str) -> None:
+            nonlocal processed, exported_acc, skipped_acc
+            processed += processed_delta
+            exported_acc += exported_delta
+            skipped_acc += skipped_delta
+            database.update_job(
+                job_id,
+                processed=processed,
+                succeeded=exported_acc,
+                skipped=skipped_acc,
+                current_item=f"{folder_name} ({processed}/{total})",
+            )
+
+        try:
+            with client.IMAPConnectionManager() as mail:
+                exp, skp = client.export_to_mbox(
+                    mail,
+                    res["uids_by_folder"],
+                    output_path,
+                    batch_size=batch_size,
+                    delete_after=delete_after,
+                    verify_folder=res["folder"],
+                    progress_cb=_on_progress,
+                    cancel_check=lambda: _is_cancelled(job_id),
+                )
+            if _is_cancelled(job_id):
+                database.update_job(
+                    job_id,
+                    status="user_cancelled",
+                    error=f"Cancelled after exporting {exp} email(s)",
+                    current_item=None,
+                    finished_at=time.time(),
+                )
+                return
+            database.update_job(
+                job_id,
+                status="completed",
+                processed=exp + skp,
+                succeeded=exp,
+                skipped=skp,
+                lines=f"Exported {exp} email(s), skipped {skp} -> {output_path}",
+                current_item=None,
+                finished_at=time.time(),
+            )
+        except Exception as e:
+            database.update_job(job_id, status="failed", error=str(e), current_item=None, finished_at=time.time())
+        finally:
+            _clear_cancel_event(job_id)
+
+    threading.Thread(target=_run, daemon=True).start()
+    return f"Started ad hoc export job '{job_id}' ({total} candidate(s)) -> '{output_path}'. Poll with get_job_status(job_id='{job_id}')."
+
+
+@mcp.tool()
+def run_archive(
+    name: Optional[str] = None,
+    run_all: bool = False,
+    dry_run: bool = False,
+) -> str:
+    """Run a named recurring archive definition (or all enabled definitions when run_all=True)."""
+    database.init_db()
+    if not name and not run_all:
+        return "Error: Specify either 'name' or run_all=True."
+    if name and run_all:
+        return "Error: Specify either 'name' or run_all=True, not both."
+
+    target_names = [name] if name else [d["name"] for d in database.list_export_defs(only_enabled=True)]
+    if not target_names:
+        return "No enabled archive definitions to run."
+
+    if dry_run:
+        previews = []
+        for t_name in target_names:
+            d = database.get_export_def(t_name, include_cache=True)
+            if not d:
+                previews.append(f"{t_name}: Error - definition not found")
+                continue
+            try:
+                known_ids, cache_hit = database.load_validated_msgid_cache(d)
+                r = database.resolve_archive_targets(
+                    folder=d["folder"],
+                    where_clause=d["where_clause"],
+                    sql_query=d["sql_query"],
+                    known_msg_ids=known_ids if cache_hit else None,
+                )
+                previews.append(
+                    f"{t_name}: matched={r['matched_total']}, pre_skipped={r['pre_skipped']}, "
+                    f"to_fetch={r['to_fetch_total']}, cache={'valid' if cache_hit else 'rebuild'} -> {d['output_path']}"
+                )
+            except Exception as e:
+                previews.append(f"{t_name}: Error - {e}")
+        return "\n".join(previews)
+
+    job_label = f"archive:{name}" if name else f"archive:all({len(target_names)})"
+    job_id = _create_job(job_label, len(target_names))
+
+    def _run() -> None:
+        lines = []
+        succeeded_defs = failed_defs = 0
+        total_exported = total_skipped = 0
+        try:
+            for idx, t_name in enumerate(target_names, 1):
+                if _is_cancelled(job_id):
+                    database.update_job(
+                        job_id,
+                        status="user_cancelled",
+                        error=f"Cancelled before '{t_name}'",
+                        lines="\n".join(lines),
+                        current_item=None,
+                        finished_at=time.time(),
+                    )
+                    return
+
+                database.update_job(job_id, current_item=f"{t_name} ({idx}/{len(target_names)})")
+                try:
+                    d = database.get_export_def(t_name, include_cache=True)
+                    if not d:
+                        raise LookupError(f"Archive definition '{t_name}' not found.")
+                    known_ids, cache_hit = database.load_validated_msgid_cache(d)
+                    r = database.resolve_archive_targets(
+                        folder=d["folder"],
+                        where_clause=d["where_clause"],
+                        sql_query=d["sql_query"],
+                        known_msg_ids=known_ids if cache_hit else None,
+                    )
+                    if r["to_fetch_total"] == 0 and not r["folder"]:
+                        final_ids = known_ids if cache_hit else _scan_mbox_ids_for_mcp(d["output_path"])
+                        database.record_export_def_run(t_name, 0, d["output_path"], msgid_set=final_ids)
+                        succeeded_defs += 1
+                        total_skipped += r["pre_skipped"]
+                        lines.append(f"{t_name} | ok | exported=0 skipped={r['pre_skipped']}")
+                    else:
+                        with client.IMAPConnectionManager() as mail:
+                            exp, skp, updated_ids = client.export_to_mbox(
+                                mail,
+                                r["uids_by_folder"],
+                                d["output_path"],
+                                batch_size=d["batch_size"],
+                                delete_after=bool(d["delete_after"]),
+                                known_msg_ids=known_ids if cache_hit else None,
+                                archive_label=t_name,
+                                verify_folder=r["folder"],
+                                return_ids=True,
+                                cancel_check=lambda: _is_cancelled(job_id),
+                            )
+                        if _is_cancelled(job_id):
+                            database.update_job(
+                                job_id,
+                                status="user_cancelled",
+                                error=f"Cancelled during '{t_name}'",
+                                lines="\n".join(lines),
+                                current_item=None,
+                                finished_at=time.time(),
+                            )
+                            return
+                        database.record_export_def_run(t_name, exp, d["output_path"], msgid_set=updated_ids)
+                        succeeded_defs += 1
+                        total_exported += exp
+                        total_skipped += r["pre_skipped"] + skp
+                        lines.append(f"{t_name} | ok | exported={exp} skipped={r['pre_skipped'] + skp}")
+                except Exception as def_err:
+                    failed_defs += 1
+                    lines.append(f"{t_name} | failed | {def_err}")
+
+                database.update_job(
+                    job_id,
+                    processed=idx,
+                    succeeded=succeeded_defs,
+                    skipped=total_skipped,
+                    failed=failed_defs,
+                    lines="\n".join(lines),
+                )
+
+            final_status = "failed" if (failed_defs and succeeded_defs == 0) else "completed"
+            err_msg = f"{failed_defs} archive definition(s) failed" if failed_defs else None
+            database.update_job(
+                job_id,
+                status=final_status,
+                error=err_msg,
+                lines="\n".join(lines),
+                current_item=None,
+                finished_at=time.time(),
+            )
+        except Exception as e:
+            database.update_job(job_id, status="failed", error=str(e), current_item=None, finished_at=time.time())
+        finally:
+            _clear_cancel_event(job_id)
+
+    threading.Thread(target=_run, daemon=True).start()
+    return f"Started archive job '{job_id}' for {len(target_names)} definition(s). Poll with get_job_status(job_id='{job_id}')."
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Yahoo Email MCP Server")
     parser.add_argument(
@@ -669,6 +982,8 @@ def main() -> None:
 
     global ALLOW_PERMANENT_DELETE
     ALLOW_PERMANENT_DELETE = args.allow_permanent_delete
+
+    database.init_db()
 
     if args.transport == "stdio":
         mcp.run(transport="stdio")

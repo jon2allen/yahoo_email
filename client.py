@@ -2,6 +2,7 @@ import imaplib
 import email
 from email.header import decode_header
 from email.utils import parsedate_to_datetime
+import hashlib
 import mailbox
 import os
 import re
@@ -744,19 +745,88 @@ def extract_attachments_from_message(msg, email_uid, folder, sender, output_base
     return attachments
 
 
-def export_to_mbox(mail, uids_by_folder, output_path, batch_size=25, delete_after=False):
-    """Export emails to a standard mbox file in batches, resuming if Message-ID already exists."""
-    os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+def _message_dedup_key(msg, raw_bytes=None):
+    mid = msg.get("Message-ID")
+    if mid and str(mid).strip():
+        return str(mid).strip()
+    h = hashlib.sha256()
+    for hdr in ("From", "To", "Cc", "Date", "Subject"):
+        val = str(msg.get(hdr) or "").strip()
+        h.update(f"{hdr}:{val}\n".encode("utf-8", errors="replace"))
+    if msg.is_multipart():
+        for part in msg.walk():
+            if not part.is_multipart():
+                payload = part.get_payload(decode=True) or b""
+                h.update(payload.replace(b"\r\n", b"\n").rstrip(b"\n"))
+    else:
+        payload = msg.get_payload(decode=True) or b""
+        h.update(payload.replace(b"\r\n", b"\n").rstrip(b"\n"))
+    return f"sha256:{h.hexdigest()}"
+
+
+def _move_uids_to_trash_server_only(mail, source_folder, uids, trash_folder):
+    """Move UIDs to Trash on the IMAP server without overwriting Trash rows in SQLite."""
+    if not uids or not trash_folder or source_folder == trash_folder:
+        return False
+    status, data = mail.select(source_folder)
+    if status != 'OK':
+        _set_last_error(f"select('{source_folder}') failed: {status} {data}")
+        return False
+
+    uids_str = ','.join(str(u) for u in uids)
+    try:
+        status, data = mail.uid('move', uids_str, trash_folder)
+        if status == 'OK':
+            return True
+    except Exception:
+        pass
+
+    status, data = mail.uid('copy', uids_str, trash_folder)
+    if status == 'OK':
+        mail.uid('store', uids_str, '+FLAGS', '\\Deleted')
+        mail.expunge()
+        return True
+    _set_last_error(f"move/copy to Trash '{trash_folder}' failed: {status} {data}")
+    return False
+
+
+def export_to_mbox(
+    mail,
+    uids_by_folder,
+    output_path,
+    batch_size=25,
+    delete_after=False,
+    known_msg_ids=None,
+    archive_label=None,
+    verify_folder=None,
+    return_ids=False,
+    progress_cb=None,
+    cancel_check=None,
+):
+    """Export emails to a standard mbox file in batches, resuming via Message-ID/SHA-256 dedup."""
+    if verify_folder:
+        vf = 'INBOX' if verify_folder.upper() == 'INBOX' else verify_folder
+        v_status, v_data = mail.select(vf)
+        if v_status != 'OK':
+            raise LookupError(f"Folder '{vf}' does not exist on Yahoo Mail server ({v_status}: {v_data}).")
+
+    parent_dir = os.path.dirname(os.path.abspath(output_path))
+    if parent_dir:
+        os.makedirs(parent_dir, exist_ok=True)
+
     mbox = mailbox.mbox(output_path)
     mbox.lock()
     exported_count = 0
     skipped_count = 0
+    label = archive_label or os.path.splitext(os.path.basename(output_path))[0] or "mbox"
+
     try:
-        existing_msg_ids = set()
-        for msg in mbox:
-            mid = msg.get("Message-ID")
-            if mid:
-                existing_msg_ids.add(mid.strip())
+        if known_msg_ids is not None:
+            existing_msg_ids = set(known_msg_ids)
+        else:
+            existing_msg_ids = set()
+            for msg in mbox:
+                existing_msg_ids.add(_message_dedup_key(msg))
 
         trash_folder = None
         if delete_after:
@@ -769,12 +839,18 @@ def export_to_mbox(mail, uids_by_folder, output_path, batch_size=25, delete_afte
             if not uids:
                 continue
             target_folder = 'INBOX' if folder_name.upper() == 'INBOX' else folder_name
-            status, _ = mail.select(target_folder)
+            status, s_data = mail.select(target_folder)
             if status != 'OK':
+                if verify_folder and target_folder == ('INBOX' if verify_folder.upper() == 'INBOX' else verify_folder):
+                    raise LookupError(f"Folder '{target_folder}' does not exist on Yahoo Mail server ({status}: {s_data}).")
                 logging.error("Failed to select folder %s for mbox export", target_folder)
                 continue
 
             for i in range(0, len(uids), batch_size):
+                if cancel_check and cancel_check():
+                    mbox.flush()
+                    break
+
                 batch = uids[i:i + batch_size]
                 uids_str = ','.join(str(u) for u in batch)
                 status, data = mail.uid('fetch', uids_str, '(RFC822 FLAGS)')
@@ -783,6 +859,8 @@ def export_to_mbox(mail, uids_by_folder, output_path, batch_size=25, delete_afte
                     continue
 
                 batch_exported_uids = []
+                batch_new = 0
+                batch_skipped = 0
                 for response_part in data:
                     if isinstance(response_part, tuple) and len(response_part) >= 2:
                         envelope_info = response_part[0].decode('utf-8', errors='ignore')
@@ -791,9 +869,10 @@ def export_to_mbox(mail, uids_by_folder, output_path, batch_size=25, delete_afte
                         uid = int(uid_match.group(1)) if uid_match else None
 
                         mbox_msg = mailbox.mboxMessage(raw_bytes)
-                        mid = mbox_msg.get("Message-ID")
-                        if mid and mid.strip() in existing_msg_ids:
+                        dedup_key = _message_dedup_key(mbox_msg, raw_bytes=raw_bytes)
+                        if dedup_key in existing_msg_ids:
                             skipped_count += 1
+                            batch_skipped += 1
                             if uid is not None:
                                 batch_exported_uids.append(uid)
                             continue
@@ -801,20 +880,43 @@ def export_to_mbox(mail, uids_by_folder, output_path, batch_size=25, delete_afte
                         if '\\Seen' in envelope_info:
                             mbox_msg.add_flag('RO')
                         mbox.add(mbox_msg)
-                        if mid:
-                            existing_msg_ids.add(mid.strip())
+                        existing_msg_ids.add(dedup_key)
                         exported_count += 1
+                        batch_new += 1
                         if uid is not None:
                             batch_exported_uids.append(uid)
 
                 mbox.flush()
+                if getattr(mbox, '_file', None) and not mbox._file.closed:
+                    try:
+                        os.fsync(mbox._file.fileno())
+                    except OSError:
+                        pass
+
                 if delete_after and batch_exported_uids and trash_folder and target_folder != trash_folder:
-                    move_emails_batch(mail, target_folder, batch_exported_uids, trash_folder)
+                    # Pre-delete safety gate: ensure mbox exists and is non-empty on disk
+                    if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
+                        if _move_uids_to_trash_server_only(mail, target_folder, batch_exported_uids, trash_folder):
+                            database.mark_emails_archived(target_folder, batch_exported_uids, label)
+                        mail.select(target_folder)
+
+                if progress_cb:
+                    progress_cb(
+                        processed_delta=batch_new + batch_skipped,
+                        exported_delta=batch_new,
+                        skipped_delta=batch_skipped,
+                        folder_name=target_folder,
+                    )
                 mail.noop()
+
+            if cancel_check and cancel_check():
+                break
     finally:
         mbox.unlock()
         mbox.close()
 
+    if return_ids:
+        return exported_count, skipped_count, existing_msg_ids
     return exported_count, skipped_count
 
 

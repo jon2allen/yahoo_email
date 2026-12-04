@@ -78,6 +78,7 @@ export.imap.mail.yahoo.com
    ```bash
    ./yahoo_email_cli.py init
    ```
+   *(Safe to run on an existing `yahoo_mail.db` - it only creates missing tables/columns to bring the database up to the current schema without overwriting existing data.)*
 
 ## Usage
 
@@ -144,7 +145,46 @@ Fetches and displays the full text of the email. Automatically caches it locally
 
 `bulk-move` selects emails by a SQL `WHERE` clause against the local DB. By default it caps at 9,000 emails per run; `--batch` processes all matches in 9,000-email chunks with an optional `--batch-delay` (seconds) pause between chunks. `--dry-run` previews the match count and a sample without moving anything.
 
-### 6. Inspect Database
+### 6. Ad Hoc & Recurring Archives (`.mbox`)
+
+#### Ad Hoc Export (`export-mbox`)
+Export a one-off `.mbox` slice without storing recurring state in SQLite:
+```bash
+# Preview matching count and date range first
+./yahoo_email_cli.py export-mbox -o ~/backups/2021.mbox -f INBOX --where "date < '2022-01-01'" --dry-run
+
+# Export a full folder or SQL selection
+./yahoo_email_cli.py export-mbox -o ~/backups/sent.mbox -f Sent
+./yahoo_email_cli.py export-mbox -o ~/backups/large.mbox --sql "SELECT folder, uid FROM emails WHERE size > 5242880"
+```
+
+#### Recurring Archives (`archive` / `export-def`)
+Save named archive rules in SQLite. On the 1st run, `archive run` populates a validated `Message-ID` cache (`mbox_size` + `mbox_mtime`) so subsequent incremental runs skip already-archived emails in milliseconds:
+```bash
+# Create recurring archive definitions
+./yahoo_email_cli.py archive add amazon-receipts -o ~/archives/amazon.mbox --where "sender LIKE '%@amazon.com%'"
+./yahoo_email_cli.py archive add old-inbox -o ~/archives/old_inbox.mbox -f Old_Inbox --delete-after
+
+# Inspect and manage definitions (definitions are kept until explicitly deleted)
+./yahoo_email_cli.py archive list
+./yahoo_email_cli.py archive show amazon-receipts
+./yahoo_email_cli.py archive edit amazon-receipts --batch-size 50
+
+# Run one definition or all enabled definitions (ideal for cron)
+./yahoo_email_cli.py archive run amazon-receipts --dry-run
+./yahoo_email_cli.py archive run amazon-receipts
+./yahoo_email_cli.py archive run --all
+
+# Explicitly delete a definition (leaves the .mbox file on disk untouched)
+./yahoo_email_cli.py archive delete amazon-receipts
+```
+- If a definition specifies `--folder` and that folder does not exist, `archive run` errors out while keeping the definition intact (use `archive edit <name> --disable` or `archive delete <name>` to stop running it).
+- If you trash emails in a folder manually, the `.mbox` file and `msgid_cache` remain intact; future `archive run` calls simply export `0` new emails as long as the folder still exists.
+- Criteria-based definitions (`--where` or `--sql`) that match `0` new emails complete cleanly without error.
+- Purging `.mbox` export files is a manual OS-level operation (`rm /path/to/file.mbox`); neither the CLI nor the MCP server deletes `.mbox` files from disk.
+- With `--delete-after`, exported emails are verified on disk (`flush` + `fsync`), moved to Yahoo `Trash`, and preserved in local search under `@archive/<name>/<source_folder>`.
+
+### 7. Inspect Database
 Check sync stats or run custom SQL commands:
 ```bash
 # View summary stats
@@ -203,7 +243,12 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 | `delete_email` | Delete an email by `uid` (moves to Trash; permanent delete requires `--allow-permanent-delete`). |
 | `bulk_delete_emails` | Start a background job to delete multiple emails by `uids` (reports already-in-Trash items as `skipped` and surfaces IMAP errors). Returns a `job_id` for polling. |
 | `bulk_move_emails` | Start a background job to move multiple emails by an explicit `uids` list to `target_folder`. Capped at 9,000 emails per call (unlike the CLI `bulk-move`, which selects by SQL `WHERE` and can batch beyond 9,000). Returns a `job_id` for polling. |
-| `get_job_status` | Check status, progress, ETA, current item, and per-item results of a background job (`sync_emails`, `bulk_delete_emails`, `bulk_move_emails`). |
+| `export_mbox_adhoc` | Export emails ad hoc to a standard `.mbox` file (`folder`, `where_clause`, or `sql_query`; supports `dry_run=True` and `delete_after=True`). Runs as a cancellable background job. |
+| `list_archive_defs` | List saved recurring archive definitions, run counts, and `Message-ID` cache status. |
+| `save_archive_def` | Create or update a named recurring archive definition in SQLite. |
+| `delete_archive_def` | Explicitly delete a saved recurring archive definition (leaves `.mbox` files untouched). |
+| `run_archive` | Run a named recurring archive definition (`name`) or all enabled definitions (`run_all=True`) as a background job (or preview synchronously with `dry_run=True`). |
+| `get_job_status` | Check status, progress, ETA, current item, and per-item results of a background job (`sync_emails`, `bulk_delete_emails`, `bulk_move_emails`, `export_mbox_adhoc`, `run_archive`). |
 | `list_jobs` | List recent background jobs (persisted in SQLite, up to 100 kept). |
 | `cancel_job` | Request clean cancellation of a running background job (marks status as `user_cancelled` in SQLite with the last successful operation). |
 
