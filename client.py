@@ -605,9 +605,7 @@ def move_email(mail, source_folder, uid, destination_folder):
     try:
         status, data = mail.uid('move', str(uid), destination_folder)
         if status == 'OK':
-            with database.get_connection() as conn:
-                conn.execute("UPDATE OR REPLACE emails SET folder = ? WHERE folder = ? AND uid = ?", (destination_folder, source_folder, uid))
-                conn.commit()
+            database.delete_emails_by_uids(source_folder, [uid])
             return True
     except Exception:
         pass
@@ -616,9 +614,7 @@ def move_email(mail, source_folder, uid, destination_folder):
     if status == 'OK':
         mail.uid('store', str(uid), '+FLAGS', '\\Deleted')
         _uid_expunge(mail, str(uid))
-        with database.get_connection() as conn:
-            conn.execute("UPDATE OR REPLACE emails SET folder = ? WHERE folder = ? AND uid = ?", (destination_folder, source_folder, uid))
-            conn.commit()
+        database.delete_emails_by_uids(source_folder, [uid])
         return True
     _set_last_error(f"copy to '{destination_folder}' failed: {status} {data}")
     return False
@@ -646,13 +642,7 @@ def move_emails_batch(mail, source_folder, uids, destination_folder):
         try:
             status, data = mail.uid('move', uids_str, destination_folder)
             if status == 'OK':
-                with database.get_connection() as conn:
-                    placeholders = ','.join('?' for _ in sub_uids)
-                    conn.execute(
-                        f"UPDATE OR REPLACE emails SET folder = ? WHERE folder = ? AND uid IN ({placeholders})",
-                        [destination_folder, source_folder] + sub_uids,
-                    )
-                    conn.commit()
+                database.delete_emails_by_uids(source_folder, sub_uids)
                 moved_sub = True
         except Exception:
             pass
@@ -662,13 +652,7 @@ def move_emails_batch(mail, source_folder, uids, destination_folder):
             if status == 'OK':
                 mail.uid('store', uids_str, '+FLAGS', '\\Deleted')
                 _uid_expunge(mail, uids_str)
-                with database.get_connection() as conn:
-                    placeholders = ','.join('?' for _ in sub_uids)
-                    conn.execute(
-                        f"UPDATE OR REPLACE emails SET folder = ? WHERE folder = ? AND uid IN ({placeholders})",
-                        [destination_folder, source_folder] + sub_uids,
-                    )
-                    conn.commit()
+                database.delete_emails_by_uids(source_folder, sub_uids)
             else:
                 _set_last_error(f"batch copy to '{destination_folder}' failed: {status} {data}")
                 return False
@@ -878,6 +862,29 @@ def export_to_mbox(
             if not uids:
                 continue
             target_folder = 'INBOX' if folder_name.upper() == 'INBOX' else folder_name
+            # Pre-filter UIDs whose Message-ID is already in the mbox so we don't re-fetch them from IMAP
+            if existing_msg_ids:
+                with database.get_connection() as conn:
+                    uid_to_mid = {}
+                    for k in range(0, len(uids), 999):
+                        chunk = uids[k:k + 999]
+                        ph = ','.join('?' for _ in chunk)
+                        for row in conn.execute(
+                            f"SELECT uid, message_id FROM emails WHERE folder = ? AND uid IN ({ph})",
+                            [target_folder] + chunk,
+                        ):
+                            if row['message_id']:
+                                uid_to_mid[row['uid']] = row['message_id'].strip()
+                    filtered_uids = [u for u in uids if uid_to_mid.get(u) not in existing_msg_ids]
+                    pre_skipped = len(uids) - len(filtered_uids)
+                    if pre_skipped:
+                        skipped_count += pre_skipped
+                        if progress_cb:
+                            progress_cb(processed_delta=pre_skipped, exported_delta=0, skipped_delta=pre_skipped, folder_name=target_folder)
+                    uids = filtered_uids
+                    if not uids:
+                        continue
+
             status, s_data = mail.select(target_folder)
             if status != 'OK':
                 if verify_folder and target_folder == ('INBOX' if verify_folder.upper() == 'INBOX' else verify_folder):
@@ -894,8 +901,8 @@ def export_to_mbox(
                 uids_str = ','.join(str(u) for u in batch)
                 status, data = mail.uid('fetch', uids_str, '(RFC822 FLAGS)')
                 if status != 'OK' or not data:
-                    logging.error("Failed fetching RFC822 for batch in %s", target_folder)
-                    continue
+                    raise imaplib.IMAP4.abort(f"IMAP fetch failed for batch in {target_folder}: {status}")
+                tuples_in_resp = sum(1 for x in data if isinstance(x, tuple) and len(x) >= 2)
 
                 batch_exported_uids = []
                 batch_new = 0
@@ -945,6 +952,10 @@ def export_to_mbox(
                         exported_delta=batch_new,
                         skipped_delta=batch_skipped,
                         folder_name=target_folder,
+                    )
+                if tuples_in_resp < len(batch):
+                    raise imaplib.IMAP4.abort(
+                        f"Yahoo throttled RFC822 fetch in {target_folder} ({tuples_in_resp}/{len(batch)} returned); reconnecting..."
                     )
                 mail.noop()
 
@@ -1016,13 +1027,7 @@ def bulk_move_emails(mail, source_folder, uids, destination_folder, batch_size=1
         uid_set = ','.join(chunk)
         status, _ = mail.uid('move', uid_set, destination_folder)
         if status == 'OK':
-            with database.get_connection() as conn:
-                placeholders = ','.join('?' for _ in chunk)
-                conn.execute(
-                    f"UPDATE OR REPLACE emails SET folder = ? WHERE folder = ? AND uid IN ({placeholders})",
-                    [destination_folder, source_folder] + [int(u) for u in chunk],
-                )
-                conn.commit()
+            database.delete_emails_by_uids(source_folder, [int(u) for u in chunk])
             moved += len(chunk)
             print(f"  Moved {moved}/{len(uid_list)}...")
         else:
