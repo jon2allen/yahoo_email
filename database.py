@@ -448,7 +448,7 @@ def query_emails_where(folder, where_clause):
     """Run a read-only SQL WHERE filter against the emails table for a folder."""
     if any(tok in where_clause for tok in (";", "--", "/*")):
         raise ValueError("Invalid characters in --where clause (';', '--', '/*' are not allowed).")
-    ro_conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
+    ro_conn = sqlite3.connect(f"file:{get_db_path()}?mode=ro", uri=True)
     ro_conn.row_factory = sqlite3.Row
     try:
         sql = (
