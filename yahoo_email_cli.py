@@ -575,7 +575,7 @@ def main():
     arch_add.add_argument("name", help="Unique archive definition name (e.g. '2020-inbox' or 'receipts/amazon')")
     arch_add.add_argument("--output", "-o", required=True, help="Target .mbox file path")
     arch_add.add_argument("--folder", "-f", help="Source folder filter")
-    arch_add.add_argument("--where", help="SQL WHERE filter (e.g. \"sender LIKE '%@amazon.com%'\")")
+    arch_add.add_argument("--where", help="SQL WHERE filter (e.g. \"sender LIKE '%%@amazon.com%%'\")")
     arch_add.add_argument("--sql", help="Read-only SQL query returning (folder, uid)")
     arch_add.add_argument("--batch-size", type=int, default=25, help="IMAP fetch batch size (default: 25)")
     arch_add.add_argument("--delete-after", action="store_true", help="Move archived emails to Trash on Yahoo and preserve catalog under @archive/<name>")
