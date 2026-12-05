@@ -226,7 +226,7 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 
 ## MCP Server
 
-`mcp_server.py` exposes the Yahoo Email tools over the Model Context Protocol (MCP) using **stdio** (default), **HTTP**, or **HTTPS** (`streamable-http`).
+`mcp_server.py` exposes the Yahoo Email tools over the Model Context Protocol (MCP) using **stdio** (default), **HTTP**, or **HTTPS** (`streamable-http`), and supports both `mcp` 1.x (`FastMCP`) and `mcp` 2.x (`MCPServer`).
 
 ### Available MCP Tools
 
