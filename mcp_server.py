@@ -787,7 +787,7 @@ def export_mbox_adhoc(
 
         try:
             with client.IMAPConnectionManager() as mail:
-                exp, skp = client.export_to_mbox(
+                exp, skp, updated_ids = client.export_to_mbox(
                     mail,
                     res["uids_by_folder"],
                     output_path,
@@ -796,6 +796,7 @@ def export_mbox_adhoc(
                     verify_folder=res["folder"],
                     progress_cb=_on_progress,
                     cancel_check=lambda: _is_cancelled(job_id),
+                    return_ids=True,
                 )
             if _is_cancelled(job_id):
                 database.update_job(
@@ -812,7 +813,7 @@ def export_mbox_adhoc(
                 processed=exp + skp,
                 succeeded=exp,
                 skipped=skp,
-                lines=f"Exported {exp} email(s), skipped {skp} -> {output_path}",
+                lines=f"Exported {exp} email(s), skipped {skp}, total_in_mbox={len(updated_ids)} -> {output_path}",
                 current_item=None,
                 finished_at=time.time(),
             )
@@ -902,7 +903,7 @@ def run_archive(
                         database.record_export_def_run(t_name, 0, d["output_path"], msgid_set=final_ids)
                         succeeded_defs += 1
                         total_skipped += r["pre_skipped"]
-                        lines.append(f"{t_name} | ok | exported=0 skipped={r['pre_skipped']}")
+                        lines.append(f"{t_name} | ok | exported=0 skipped={r['pre_skipped']} total_in_mbox={len(final_ids)}")
                     else:
                         with client.IMAPConnectionManager() as mail:
                             exp, skp, updated_ids = client.export_to_mbox(
@@ -931,7 +932,7 @@ def run_archive(
                         succeeded_defs += 1
                         total_exported += exp
                         total_skipped += r["pre_skipped"] + skp
-                        lines.append(f"{t_name} | ok | exported={exp} skipped={r['pre_skipped'] + skp}")
+                        lines.append(f"{t_name} | ok | exported={exp} skipped={r['pre_skipped'] + skp} total_in_mbox={len(updated_ids)}")
                 except Exception as def_err:
                     failed_defs += 1
                     lines.append(f"{t_name} | failed | {def_err}")

@@ -1,7 +1,7 @@
 import imaplib
 import email
 from email.header import decode_header
-from email.utils import parsedate_to_datetime
+from email.utils import parsedate_to_datetime, parseaddr
 import hashlib
 import mailbox
 import os
@@ -915,6 +915,16 @@ def export_to_mbox(
                         uid = int(uid_match.group(1)) if uid_match else None
 
                         mbox_msg = mailbox.mboxMessage(raw_bytes)
+                        from_addr = parseaddr(str(mbox_msg.get("From") or ""))[1] or "MAILER-DAEMON"
+                        date_hdr = mbox_msg.get("Date")
+                        if date_hdr:
+                            try:
+                                dt = parsedate_to_datetime(str(date_hdr))
+                                mbox_msg.set_from(from_addr, dt.timetuple())
+                            except Exception:
+                                mbox_msg.set_from(from_addr, time.gmtime())
+                        else:
+                            mbox_msg.set_from(from_addr, time.gmtime())
                         dedup_key = _message_dedup_key(mbox_msg, raw_bytes=raw_bytes)
                         if dedup_key in existing_msg_ids:
                             skipped_count += 1

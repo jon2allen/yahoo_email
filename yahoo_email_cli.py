@@ -248,15 +248,16 @@ def export_mbox_cmd(output_path, folder=None, where_clause=None, sql=None, batch
     for attempt in range(1, max_retries + 1):
         try:
             with client.IMAPConnectionManager() as mail:
-                exported, skipped = client.export_to_mbox(
+                exported, skipped, updated_ids = client.export_to_mbox(
                     mail,
                     uids_by_folder,
                     output_path,
                     batch_size=batch_size,
                     delete_after=delete_after,
                     verify_folder=target_folder,
+                    return_ids=True,
                 )
-            print(f"Export complete: {exported:,} exported, {skipped:,} skipped (already in mbox).")
+            print(f"Export complete: {exported:,} exported, {skipped:,} skipped (already in mbox), {len(updated_ids):,} total in mbox.")
             return
         except LookupError as e:
             print(f"Error: {e}")
@@ -357,7 +358,8 @@ def run_archive_def_once(name, dry_run=False):
             database.record_export_def_run(name, exported, output_path, msgid_set=updated_ids)
             print(
                 f"Archive '{name}' complete: {exported:,} exported, "
-                f"{total_skipped:,} skipped ({pre_skipped:,} DB cache + {imap_skipped:,} mbox)."
+                f"{total_skipped:,} skipped ({pre_skipped:,} DB cache + {imap_skipped:,} mbox), "
+                f"{len(updated_ids):,} total in mbox."
             )
             return exported, total_skipped
         except LookupError:
