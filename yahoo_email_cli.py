@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 import argparse
+import json
 import logging
 import os
 import database
 import client
+import workflows
 import sys
 import time
 import imaplib
@@ -619,6 +621,26 @@ def main():
 
     create_folder_parser = subparsers.add_parser("create-folder", help="Create a new folder on the Yahoo Mail server")
     create_folder_parser.add_argument("name", help="Name of the folder to create")
+
+    wf_parser = subparsers.add_parser("workflow", help="Define, list, delete, or run JSON-based workflows")
+    wf_sub = wf_parser.add_subparsers(dest="wf_action", help="Workflow actions")
+
+    wf_def = wf_sub.add_parser("define", help="Save or update a named workflow from JSON steps")
+    wf_def.add_argument("name", help="Workflow name")
+    wf_def.add_argument("--steps", help="JSON array of step objects")
+    wf_def.add_argument("--file", dest="steps_file", help="Path to JSON file containing steps array")
+    wf_def.add_argument("--description", default="", help="Optional workflow description")
+
+    wf_sub.add_parser("list", help="List saved workflows")
+
+    wf_del = wf_sub.add_parser("delete", help="Delete a saved workflow")
+    wf_del.add_argument("name", help="Workflow name")
+
+    wf_run = wf_sub.add_parser("run", help="Run a saved workflow by name or ad-hoc JSON steps (dry-run by default)")
+    wf_run.add_argument("name", nargs="?", help="Saved workflow name")
+    wf_run.add_argument("--steps", help="Ad-hoc JSON array of step objects")
+    wf_run.add_argument("--file", dest="steps_file", help="Path to JSON file containing steps array")
+    wf_run.add_argument("--execute", action="store_true", help="Actually execute (default is dry-run preview)")
     
     args = parser.parse_args()
     
@@ -711,6 +733,59 @@ def main():
         archive_cmd(args)
     elif args.command == "import-mbox":
         import_mbox_cmd(args.input, args.folder)
+    elif args.command == "workflow":
+        database.init_db()
+        action = args.wf_action
+        if action == "define":
+            raw = args.steps
+            if args.steps_file:
+                with open(args.steps_file, "r") as f:
+                    raw = f.read()
+            if not raw:
+                print("Error: provide --steps '<json>' or --file <path>.")
+                sys.exit(1)
+            steps = json.loads(raw)
+            errs = workflows.validate_steps(steps)
+            if errs:
+                print("Invalid workflow:\n" + "\n".join(f"  - {e}" for e in errs))
+                sys.exit(1)
+            database.upsert_workflow(args.name, json.dumps(steps), description=args.description)
+            print(f"Saved workflow '{args.name}' with {len(steps)} step(s).")
+        elif action == "list":
+            wfs = database.list_workflows()
+            if not wfs:
+                print("No workflows defined.")
+            else:
+                print("name | steps | runs | last_status | last_run_at | description")
+                for w in wfs:
+                    step_types = " -> ".join(s.get("type", "?") for s in json.loads(w["steps_json"]))
+                    print(f"{w['name']} | {step_types} | {w['run_count']} | {w['last_status'] or 'never'} | {w['last_run_at'] or 'never'} | {w['description'] or ''}")
+        elif action == "delete":
+            if database.delete_workflow(args.name):
+                print(f"Deleted workflow '{args.name}'.")
+            else:
+                print(f"Workflow '{args.name}' not found.")
+        elif action == "run":
+            resolved_steps = None
+            if args.name:
+                w = database.get_workflow(args.name)
+                if not w:
+                    print(f"Workflow '{args.name}' not found.")
+                    sys.exit(1)
+                resolved_steps = json.loads(w["steps_json"])
+            elif args.steps or args.steps_file:
+                raw = open(args.steps_file, "r").read() if args.steps_file else args.steps
+                resolved_steps = json.loads(raw)
+            else:
+                print("Error: provide a workflow name, --steps '<json>', or --file <path>.")
+                sys.exit(1)
+            runner = workflows.WorkflowRunner(resolved_steps, workflow_name=args.name)
+            if not args.execute:
+                print(runner.preview())
+            else:
+                print(runner.execute())
+        else:
+            wf_parser.print_help()
     else:
         parser.print_help()
 

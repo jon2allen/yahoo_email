@@ -4,6 +4,7 @@
 import argparse
 import atexit
 from collections import OrderedDict
+import logging
 import os
 import signal
 import threading
@@ -1074,7 +1075,25 @@ def main() -> None:
         action="store_true",
         help="Allow permanent deletion of emails already in Trash",
     )
+    parser.add_argument(
+        "--log-file",
+        help="Optional path to write MCP server logs (disabled by default)",
+    )
+    parser.add_argument(
+        "--log-level",
+        choices=["DEBUG", "INFO", "WARNING", "ERROR"],
+        default="INFO",
+        help="Log level when --log-file is set (default: INFO)",
+    )
     args = parser.parse_args()
+
+    if args.log_file:
+        logging.basicConfig(
+            filename=args.log_file,
+            level=getattr(logging, args.log_level),
+            format="%(asctime)s - %(levelname)s - %(name)s - %(message)s",
+        )
+        logging.info("Starting Yahoo Email MCP server (transport=%s, log_level=%s)", args.transport, args.log_level)
 
     global ALLOW_PERMANENT_DELETE
     ALLOW_PERMANENT_DELETE = args.allow_permanent_delete
