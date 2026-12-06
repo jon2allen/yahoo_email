@@ -19,6 +19,8 @@ import uvicorn
 
 import client
 import database
+import json
+import workflows
 
 mcp = FastMCP("yahoo_email")
 ALLOW_PERMANENT_DELETE = False
@@ -963,6 +965,96 @@ def run_archive(
 
     threading.Thread(target=_run, daemon=True).start()
     return f"Started archive job '{job_id}' for {len(target_names)} definition(s). Poll with get_job_status(job_id='{job_id}')."
+
+
+@mcp.tool()
+def define_workflow(name: str, steps: list[dict], description: str = "") -> str:
+    """Save or update a named multi-step workflow.
+    Each item in steps is a dict with a 'type' key:
+      - {"type": "select", "folder": "INBOX", "from_domain": "...", "query": "...", "since": "...", "before": "...", "where": "...", "uids": [...]}
+      - {"type": "move", "target_folder": "USPS"}
+      - {"type": "delete"}
+      - {"type": "sync", "folders": ["INBOX", "USPS"], "days": 2}
+      - {"type": "archive", "name": "USPS"}
+    Run with run_workflow(name=..., dry_run=True) to preview, then dry_run=False to execute."""
+    database.init_db()
+    errs = workflows.validate_steps(steps)
+    if errs:
+        return "Invalid workflow:\n" + "\n".join(f"  - {e}" for e in errs)
+    database.upsert_workflow(name, json.dumps(steps), description=description)
+    return f"Saved workflow '{name}' with {len(steps)} step(s)."
+
+
+@mcp.tool()
+def list_workflows() -> str:
+    """List saved workflows and their last run status."""
+    database.init_db()
+    wfs = database.list_workflows()
+    if not wfs:
+        return "No workflows defined."
+    lines = ["name | steps | runs | last_status | last_run_at | description"]
+    for w in wfs:
+        try:
+            step_types = " -> ".join(s.get("type", "?") for s in json.loads(w["steps_json"]))
+        except Exception:
+            step_types = "?"
+        lines.append(
+            f"{w['name']} | {step_types} | {w['run_count']} | {w['last_status'] or 'never'} | {w['last_run_at'] or 'never'} | {w['description'] or ''}"
+        )
+    return "\n".join(lines)
+
+
+@mcp.tool()
+def delete_workflow(name: str) -> str:
+    """Delete a saved workflow definition by name."""
+    database.init_db()
+    if database.delete_workflow(name):
+        return f"Deleted workflow '{name}'."
+    return f"Workflow '{name}' not found."
+
+
+@mcp.tool()
+def run_workflow(
+    name: Optional[str] = None,
+    steps: Optional[list[dict]] = None,
+    dry_run: bool = True,
+) -> str:
+    """Run a saved workflow by name or an ad-hoc steps list.
+    Step formats: select ({type, folder, from_domain/query/since/before/where/uids}), move ({type, target_folder}),
+    delete ({type}), sync ({type, folders, days}), archive ({type, name}).
+    Defaults to dry_run=True for preview; set dry_run=False to execute in background and poll get_job_status(job_id)."""
+    database.init_db()
+    if name:
+        w = database.get_workflow(name)
+        if not w:
+            return f"Workflow '{name}' not found."
+        resolved_steps = json.loads(w["steps_json"])
+    elif steps:
+        resolved_steps = steps
+    else:
+        return "Error: provide either 'name' (saved workflow) or 'steps' (ad-hoc step list)."
+
+    if dry_run:
+        runner = workflows.WorkflowRunner(resolved_steps, workflow_name=name)
+        return runner.preview()
+
+    job_id = _create_job(f"workflow:{name or 'ad-hoc'}", len(resolved_steps))
+
+    def _run() -> None:
+        try:
+            runner = workflows.WorkflowRunner(
+                resolved_steps,
+                workflow_name=name,
+                job_id=job_id,
+                cancel_check=lambda: _is_cancelled(job_id),
+                allow_permanent_delete=ALLOW_PERMANENT_DELETE,
+            )
+            runner.execute()
+        finally:
+            _clear_cancel_event(job_id)
+
+    threading.Thread(target=_run, daemon=True).start()
+    return f"Started workflow job '{job_id}' ({name or 'ad-hoc'}, {len(resolved_steps)} step(s)). Poll with get_job_status(job_id='{job_id}') every ~30 seconds."
 
 
 def main() -> None:

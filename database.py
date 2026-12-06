@@ -162,6 +162,17 @@ def init_db():
             msgid_cache TEXT
         )
         """)
+        conn.execute("""
+        CREATE TABLE IF NOT EXISTS workflows (
+            name TEXT PRIMARY KEY,
+            description TEXT DEFAULT '',
+            steps_json TEXT NOT NULL,
+            enabled INTEGER DEFAULT 1,
+            run_count INTEGER DEFAULT 0,
+            last_run_at TEXT,
+            last_status TEXT
+        )
+        """)
         conn.commit()
 
 def get_folder_uid_validity(folder_name):
@@ -895,5 +906,54 @@ def mark_emails_archived(source_folder, uids, archive_label):
                 f"UPDATE attachments SET folder = ? WHERE folder = ? AND email_uid IN ({placeholders})",
                 [virtual_folder, source_folder] + chunk,
             )
+        conn.commit()
+
+
+def upsert_workflow(name, steps_json, description=""):
+    with get_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO workflows (name, description, steps_json)
+            VALUES (?, ?, ?)
+            ON CONFLICT(name) DO UPDATE SET
+                description = excluded.description,
+                steps_json = excluded.steps_json
+            """,
+            (name, description or "", steps_json),
+        )
+        conn.commit()
+
+
+def get_workflow(name):
+    with get_connection() as conn:
+        row = conn.execute("SELECT * FROM workflows WHERE name = ?", (name,)).fetchone()
+        return dict(row) if row else None
+
+
+def list_workflows():
+    with get_connection() as conn:
+        rows = conn.execute("SELECT * FROM workflows ORDER BY name ASC").fetchall()
+        return [dict(r) for r in rows]
+
+
+def delete_workflow(name):
+    with get_connection() as conn:
+        cur = conn.execute("DELETE FROM workflows WHERE name = ?", (name,))
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def record_workflow_run(name, status):
+    import datetime
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with get_connection() as conn:
+        conn.execute(
+            """
+            UPDATE workflows
+            SET run_count = run_count + 1, last_run_at = ?, last_status = ?
+            WHERE name = ?
+            """,
+            (now_str, status, name),
+        )
         conn.commit()
 
