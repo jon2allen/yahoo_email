@@ -32,5 +32,10 @@ Use this guide when interacting with Yahoo Mail through the `yahoo_email` MCP se
 - `move_email` and `bulk_move_emails` remove the old `(source_folder, uid)` rows from `yahoo_mail.db`.
 - After moving emails, run an incremental sync on the destination folder (`sync_emails(folder="<dest>", days=1)`) to pull the new destination UIDs into the local cache.
 
-## 5. Safety
+## 5. Workflows (`define_workflow` / `run_workflow`)
+- Use `define_workflow(name, steps, description="")` to save reusable multi-step pipelines (`select`, `move`, `delete`, `sync`, `archive`), or pass `steps` directly to `run_workflow` for one-off runs.
+- `run_workflow` defaults to `dry_run=True` (previews matched counts/MB); pass `dry_run=False` to execute in the background and poll `get_job_status(job_id)`.
+- `sync` steps automatically fall back to a full sync on `target_folder` if a prior `move` happened and incremental `days=N` finds 0 new emails.
+
+## 6. Safety
 - `delete_email` and `bulk_delete_emails` move messages to `Trash` (already-in-Trash items are reported as `skipped` unless the server is started with `--allow-permanent-delete`).

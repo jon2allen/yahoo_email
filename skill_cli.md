@@ -31,4 +31,7 @@ Use this guide when operating `yahoo_email_cli.py`, `db_inspect.py`, and `setup.
   - Optional `--delete-after` moves exported emails to `Trash` only after flushing to disk.
   - If emails were recently moved into the source folder, run `sync -f <folder> -d 1` first so the cache has the new UIDs.
 - **Restore to Yahoo:** `./yahoo_email_cli.py import-mbox -i old_inbox.mbox -f Restored_Old_Inbox` (creates folder if missing, preserves `Date` and `\Seen`).
-- **Key differences:** `list` / `search` / `db_inspect.py` read local SQLite metadata in milliseconds, whereas `export-mbox` streams full raw `RFC822` messages from Yahoo IMAP into standard `mbox` format (compatible with `mutt -f`, Thunderbird, and Apple Mail).
+## 5. Workflows (`workflow define` / `run`)
+- Define reusable JSON pipelines: `./yahoo_email_cli.py workflow define <name> --steps '<json>'` (or `--file steps.json`).
+- List or delete: `./yahoo_email_cli.py workflow list` / `workflow delete <name>`.
+- Run (dry-run by default): `./yahoo_email_cli.py workflow run <name>` (add `--execute` to run). Supported step types: `select`, `move`, `delete`, `sync`, `archive`.
