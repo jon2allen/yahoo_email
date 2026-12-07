@@ -25,7 +25,12 @@ import workflows
 
 mcp = FastMCP("yahoo_email")
 ALLOW_PERMANENT_DELETE = False
+ALLOW_SEND = False
 TRASH_NAMES = {"trash", "deleted", "deleted items", "bin"}
+_PENDING_SENDS: dict[str, dict] = {}
+_SEND_TIMESTAMPS: list[float] = []
+_SEND_LOCK = threading.Lock()
+MAX_SENDS_PER_HOUR = 5
 
 MAX_JOBS = 100
 _CANCEL_EVENTS: dict[str, threading.Event] = {}
@@ -144,11 +149,100 @@ def list_folders() -> list[str]:
 
 
 @mcp.tool()
-def create_folder(name: str) -> str:
-    """Create a new IMAP folder on the Yahoo Mail server."""
+def folder(action: str = "create", name: str = "", new_name: Optional[str] = None) -> str:
+    """Manage IMAP folders on the Yahoo Mail server.
+
+    Args:
+        action: Operation to perform: 'create', 'rename', or 'delete'.
+        name: Target folder name (for 'create', 'rename', or 'delete').
+        new_name: New folder name (required when action is 'rename').
+    """
+    act = (action or "").strip().lower()
+    if not name:
+        return "Error: 'name' is required."
+    if act == "create":
+        with client.IMAPConnectionManager() as mail:
+            _, msg = client.create_folder(mail, name)
+            return msg
+    elif act == "rename":
+        if not new_name:
+            return "Error: 'new_name' is required when action is 'rename'."
+        with client.IMAPConnectionManager() as mail:
+            _, msg = client.rename_folder(mail, name, new_name)
+            return msg
+    elif act == "delete":
+        with client.IMAPConnectionManager() as mail:
+            _, msg = client.delete_folder(mail, name)
+            return msg
+    else:
+        return f"Error: Unknown action '{action}'. Must be 'create', 'rename', or 'delete'."
+
+
+@mcp.tool()
+def save_draft(to: str, subject: str, body: str, cc: Optional[str] = None) -> str:
+    """Save an email as a draft in Yahoo's Draft folder (safe, does not send)."""
     with client.IMAPConnectionManager() as mail:
-        _, msg = client.create_folder(mail, name)
+        _, msg = client.save_draft(mail, to, subject, body, cc=cc)
         return msg
+
+
+@mcp.tool()
+def send_email(
+    to: str,
+    subject: str,
+    body: str,
+    cc: Optional[str] = None,
+    confirm_token: Optional[str] = None,
+) -> str:
+    """Send an email via Yahoo SMTP (requires --allow-send or ALLOW_SEND=true).
+    Allowlisted recipients (ALLOWED_RECIPIENTS in yahoo.txt) send directly (max 5/hour).
+    Other recipients require a 2-step confirmation: first call saves a draft and returns confirm_token; second call with confirm_token sends."""
+    settings = client.read_sync_settings()
+    if not (ALLOW_SEND or settings["allow_send"]):
+        return "Refused: sending is disabled (start with --allow-send or set ALLOW_SEND=true in yahoo.txt). Use save_draft instead."
+
+    now = time.time()
+    with _SEND_LOCK:
+        _SEND_TIMESTAMPS[:] = [t for t in _SEND_TIMESTAMPS if now - t < 3600]
+        if len(_SEND_TIMESTAMPS) >= MAX_SENDS_PER_HOUR:
+            return f"Rate limit reached: max {MAX_SENDS_PER_HOUR} sends per hour."
+
+    from email.utils import parseaddr
+    raw_targets = [a.strip() for a in (to.split(",") + (cc.split(",") if cc else [])) if a.strip()]
+    target_addrs = {parseaddr(a)[1].lower() or a.lower() for a in raw_targets}
+    allowlist = settings["allowed_recipients"]
+    is_allowlisted = bool(allowlist) and target_addrs.issubset(allowlist)
+
+    if not is_allowlisted:
+        if not confirm_token:
+            with client.IMAPConnectionManager() as mail:
+                _, draft_msg = client.save_draft(mail, to, subject, body, cc=cc)
+            token = uuid.uuid4().hex[:8]
+            with _SEND_LOCK:
+                if len(_PENDING_SENDS) >= 50:
+                    _PENDING_SENDS.pop(next(iter(_PENDING_SENDS)))
+                _PENDING_SENDS[token] = {
+                    "to": to,
+                    "cc": cc,
+                    "subject": subject,
+                    "body": body,
+                    "expires_at": now + 600,
+                }
+            return (
+                f"Confirmation required (recipient not in ALLOWED_RECIPIENTS). {draft_msg}\n"
+                f"Ask the user to confirm, then call send_email(..., confirm_token='{token}') within 10 minutes."
+            )
+        with _SEND_LOCK:
+            pending = _PENDING_SENDS.pop(confirm_token, None)
+        if not pending or pending["expires_at"] < now:
+            return f"Invalid or expired confirm_token '{confirm_token}'. Call send_email without confirm_token to generate a new one."
+        if pending["to"] != to or pending["subject"] != subject or pending["body"] != body or pending["cc"] != cc:
+            return "Confirmation mismatch: to/cc/subject/body do not match the staged draft."
+
+    result = client.send_smtp_email(to, subject, body, cc=cc)
+    with _SEND_LOCK:
+        _SEND_TIMESTAMPS.append(time.time())
+    return result
 
 
 @mcp.tool()
@@ -1084,6 +1178,11 @@ def main() -> None:
         help="Allow permanent deletion of emails already in Trash",
     )
     parser.add_argument(
+        "--allow-send",
+        action="store_true",
+        help="Enable send_email tool (otherwise only save_draft is allowed)",
+    )
+    parser.add_argument(
         "--log-file",
         help="Optional path to write MCP server logs (disabled by default)",
     )
@@ -1103,8 +1202,9 @@ def main() -> None:
         )
         logging.info("Starting Yahoo Email MCP server (transport=%s, log_level=%s)", args.transport, args.log_level)
 
-    global ALLOW_PERMANENT_DELETE
+    global ALLOW_PERMANENT_DELETE, ALLOW_SEND
     ALLOW_PERMANENT_DELETE = args.allow_permanent_delete
+    ALLOW_SEND = args.allow_send
 
     database.init_db()
 

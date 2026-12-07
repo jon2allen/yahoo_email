@@ -1,6 +1,8 @@
 import imaplib
+import smtplib
 import email
 from email.header import decode_header
+from email.message import EmailMessage
 from email.utils import parsedate_to_datetime, parseaddr
 import hashlib
 import mailbox
@@ -71,6 +73,8 @@ def read_sync_settings(file_path=None):
         "cache_attachments": True,
         "batch_size": 100,
         "noop": True,
+        "allow_send": False,
+        "allowed_recipients": set(),
     }
     paths_to_try = []
     if file_path:
@@ -101,6 +105,11 @@ def read_sync_settings(file_path=None):
                                 pass
                         elif key_u == "SYNC_NOOP":
                             settings["noop"] = val_l in ("1", "true", "yes", "on")
+                        elif key_u == "ALLOW_SEND":
+                            settings["allow_send"] = val_l in ("1", "true", "yes", "on")
+                        elif key_u == "ALLOWED_RECIPIENTS":
+                            addrs = {parseaddr(a.strip())[1].lower() or a.strip().lower() for a in val.split(",") if a.strip()}
+                            settings["allowed_recipients"] = {a for a in addrs if a}
             except Exception:
                 pass
             break
@@ -1051,3 +1060,69 @@ def create_folder(mail, folder_name):
     if status == 'OK':
         return True, f"Created folder '{folder_name}'."
     return False, f"Failed to create folder '{folder_name}': {data}"
+
+
+def rename_folder(mail, old_name, new_name):
+    """Rename an existing IMAP folder on the server."""
+    status, data = mail.rename(old_name, new_name)
+    if status == 'OK':
+        return True, f"Renamed folder '{old_name}' to '{new_name}'."
+    return False, f"Failed to rename folder '{old_name}' to '{new_name}': {data}"
+
+
+def delete_folder(mail, folder_name):
+    """Delete an IMAP folder on the server only if it is empty."""
+    status, data = mail.select(folder_name, readonly=True)
+    if status != 'OK':
+        return False, f"Failed to select folder '{folder_name}': {data}"
+    try:
+        msg_count = int(data[0]) if data and data[0] is not None else 0
+    except (ValueError, TypeError):
+        msg_count = 0
+    mail.close()
+    if msg_count > 0:
+        return False, f"Cannot delete folder '{folder_name}': folder is not empty ({msg_count} messages)."
+    status, data = mail.delete(folder_name)
+    if status == 'OK':
+        return True, f"Deleted folder '{folder_name}'."
+    return False, f"Failed to delete folder '{folder_name}': {data}"
+
+
+def build_email_message(from_addr, to_addr, subject, body_text, cc=None):
+    msg = EmailMessage()
+    msg["From"] = from_addr
+    msg["To"] = to_addr
+    if cc:
+        msg["Cc"] = cc
+    msg["Subject"] = subject
+    msg.set_content(body_text)
+    return msg
+
+
+def save_draft(mail, to_addr, subject, body_text, cc=None, credentials_path=None):
+    """Save an email as a draft in Yahoo's Draft/Drafts folder via IMAP APPEND."""
+    from_addr, _, _ = read_credentials(credentials_path)
+    msg = build_email_message(from_addr or "me@yahoo.com", to_addr, subject, body_text, cc=cc)
+    raw_bytes = msg.as_bytes()
+    date_param = imaplib.Time2Internaldate(time.time())
+
+    for folder_candidate in ("Draft", "Drafts"):
+        status, _ = mail.select(folder_candidate)
+        if status == 'OK':
+            a_status, a_data = mail.append(folder_candidate, '\\Draft', date_param, raw_bytes)
+            if a_status == 'OK':
+                return True, f"Saved draft to '{folder_candidate}' (To: {to_addr}, Subject: {subject})."
+            return False, f"Failed to append draft to '{folder_candidate}': {a_data}"
+    return False, "Could not find 'Draft' or 'Drafts' folder on server."
+
+
+def send_smtp_email(to_addr, subject, body_text, cc=None, credentials_path=None):
+    """Send an email via Yahoo SMTP SSL (smtp.mail.yahoo.com:465)."""
+    from_addr, app_password, _ = read_credentials(credentials_path)
+    if not from_addr or not app_password:
+        raise ValueError("Missing Yahoo credentials in yahoo.txt.")
+    msg = build_email_message(from_addr, to_addr, subject, body_text, cc=cc)
+    with smtplib.SMTP_SSL("smtp.mail.yahoo.com", 465, timeout=30) as smtp:
+        smtp.login(from_addr, app_password)
+        smtp.send_message(msg)
+    return f"Sent email to {to_addr} (Subject: {subject})."
