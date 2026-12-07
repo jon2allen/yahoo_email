@@ -144,6 +144,14 @@ def list_folders() -> list[str]:
 
 
 @mcp.tool()
+def create_folder(name: str) -> str:
+    """Create a new IMAP folder on the Yahoo Mail server."""
+    with client.IMAPConnectionManager() as mail:
+        _, msg = client.create_folder(mail, name)
+        return msg
+
+
+@mcp.tool()
 def db_info() -> str:
     """Show local SQLite database stats (path, size, folders, read/unread/cached counts, per-folder counts and sizes)."""
     database.init_db()
