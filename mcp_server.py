@@ -179,10 +179,11 @@ def folder(action: str = "create", name: str = "", new_name: Optional[str] = Non
 
 
 @mcp.tool()
-def save_draft(to: str, subject: str, body: str, cc: Optional[str] = None) -> str:
-    """Save an email as a draft in Yahoo's Draft folder (safe, does not send)."""
+def save_draft(to: str, subject: str, body: str, cc: Optional[str] = None, body_format: str = "plain") -> str:
+    """Save an email as a draft in Yahoo's Draft folder (safe, does not send).
+    body_format can be 'plain', 'markdown', or 'html'."""
     with client.IMAPConnectionManager() as mail:
-        _, msg = client.save_draft(mail, to, subject, body, cc=cc)
+        _, msg = client.save_draft(mail, to, subject, body, cc=cc, body_format=body_format)
         return msg
 
 
@@ -192,6 +193,7 @@ def send_email(
     subject: str,
     body: str,
     cc: Optional[str] = None,
+    body_format: str = "plain",
     confirm_token: Optional[str] = None,
 ) -> str:
     """Send an email via Yahoo SMTP (requires --allow-send or ALLOW_SEND=true).
@@ -216,7 +218,7 @@ def send_email(
     if not is_allowlisted:
         if not confirm_token:
             with client.IMAPConnectionManager() as mail:
-                _, draft_msg = client.save_draft(mail, to, subject, body, cc=cc)
+                _, draft_msg = client.save_draft(mail, to, subject, body, cc=cc, body_format=body_format)
             token = uuid.uuid4().hex[:8]
             with _SEND_LOCK:
                 if len(_PENDING_SENDS) >= 50:
@@ -226,6 +228,7 @@ def send_email(
                     "cc": cc,
                     "subject": subject,
                     "body": body,
+                    "body_format": body_format,
                     "expires_at": now + 600,
                 }
             return (
@@ -236,10 +239,16 @@ def send_email(
             pending = _PENDING_SENDS.pop(confirm_token, None)
         if not pending or pending["expires_at"] < now:
             return f"Invalid or expired confirm_token '{confirm_token}'. Call send_email without confirm_token to generate a new one."
-        if pending["to"] != to or pending["subject"] != subject or pending["body"] != body or pending["cc"] != cc:
-            return "Confirmation mismatch: to/cc/subject/body do not match the staged draft."
+        if (
+            pending["to"] != to
+            or pending["subject"] != subject
+            or pending["body"] != body
+            or pending["cc"] != cc
+            or pending.get("body_format", "plain") != body_format
+        ):
+            return "Confirmation mismatch: to/cc/subject/body/body_format do not match the staged draft."
 
-    result = client.send_smtp_email(to, subject, body, cc=cc)
+    result = client.send_smtp_email(to, subject, body, cc=cc, body_format=body_format)
     with _SEND_LOCK:
         _SEND_TIMESTAMPS.append(time.time())
     return result

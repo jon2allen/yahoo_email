@@ -1123,21 +1123,38 @@ def delete_folder(mail, folder_name):
     return False, f"Failed to delete folder '{folder_name}': {data}"
 
 
-def build_email_message(from_addr, to_addr, subject, body_text, cc=None):
+def build_email_message(from_addr, to_addr, subject, body_text, cc=None, body_format="plain"):
+    fmt = (body_format or "plain").strip().lower()
+    if fmt not in {"plain", "markdown", "html"}:
+        raise ValueError(f"Unsupported body_format '{body_format}'. Must be 'plain', 'markdown', or 'html'.")
+
     msg = EmailMessage()
     msg["From"] = from_addr
     msg["To"] = to_addr
     if cc:
         msg["Cc"] = cc
     msg["Subject"] = subject
-    msg.set_content(body_text)
+
+    if fmt == "plain":
+        msg.set_content(body_text)
+    elif fmt == "markdown":
+        import markdown as md_lib
+        msg.set_content(body_text)
+        html_body = md_lib.markdown(body_text, extensions=["extra", "nl2br"])
+        msg.add_alternative(html_body, subtype="html")
+    else:  # html
+        plain_fallback = re.sub(r"<[^>]+>", "", body_text or "")
+        msg.set_content(plain_fallback)
+        msg.add_alternative(body_text, subtype="html")
     return msg
 
 
-def save_draft(mail, to_addr, subject, body_text, cc=None, credentials_path=None):
+def save_draft(mail, to_addr, subject, body_text, cc=None, credentials_path=None, body_format="plain"):
     """Save an email as a draft in Yahoo's Draft/Drafts folder via IMAP APPEND."""
     from_addr, _, _ = read_credentials(credentials_path)
-    msg = build_email_message(from_addr or "me@yahoo.com", to_addr, subject, body_text, cc=cc)
+    msg = build_email_message(
+        from_addr or "me@yahoo.com", to_addr, subject, body_text, cc=cc, body_format=body_format
+    )
     raw_bytes = msg.as_bytes()
     date_param = imaplib.Time2Internaldate(time.time())
 
@@ -1151,12 +1168,12 @@ def save_draft(mail, to_addr, subject, body_text, cc=None, credentials_path=None
     return False, "Could not find 'Draft' or 'Drafts' folder on server."
 
 
-def send_smtp_email(to_addr, subject, body_text, cc=None, credentials_path=None):
+def send_smtp_email(to_addr, subject, body_text, cc=None, credentials_path=None, body_format="plain"):
     """Send an email via Yahoo SMTP SSL (smtp.mail.yahoo.com:465)."""
     from_addr, app_password, _ = read_credentials(credentials_path)
     if not from_addr or not app_password:
         raise ValueError("Missing Yahoo credentials in yahoo.txt.")
-    msg = build_email_message(from_addr, to_addr, subject, body_text, cc=cc)
+    msg = build_email_message(from_addr, to_addr, subject, body_text, cc=cc, body_format=body_format)
     with smtplib.SMTP_SSL("smtp.mail.yahoo.com", 465, timeout=30) as smtp:
         smtp.login(from_addr, app_password)
         smtp.send_message(msg)

@@ -12,7 +12,7 @@ Use this guide when interacting with Yahoo Mail through the `yahoo_email` MCP se
 - Emails are uniquely keyed by `(folder, uid)`. Always pass `folder` alongside `uid` to `view_email`, `mark_email`, `move_email`, or `delete_email` if the same UID may exist in multiple folders.
 - Pass `download_attachments=True` to `view_email` to save attachments to `~/Downloads/yahoo_attachments` (or system temp if unavailable), or pass `attachment_dir` to override.
 - Use `folder(action="create"|"rename"|"delete", name=..., new_name=...)` for folder management (`delete` requires an empty folder).
-- Use `save_draft(to, subject, body, cc=None)` to save drafts safely, and `send_email(to, subject, body, cc=None, confirm=True)` to send via SMTP.
+- Use `save_draft(to, subject, body, cc=None, body_format="plain")` to save drafts safely, and `send_email(to, subject, body, cc=None, body_format="plain", confirm_token=None)` to send via SMTP (`body_format` supports `"plain"`, `"markdown"`, `"html"`).
 
 ## 2. Searching, SQL & Pagination
 - **Basic lists & filters:** Use `list_emails` or `search_emails` with `query`, `folder`, `from_domain`, `since`, `before`, `unread_only`, `has_attachments`, `limit` (default `20`), and `offset`.

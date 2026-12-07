@@ -255,8 +255,8 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 | `search_emails` | Search cached emails using keyword/filter parameters (`query`, `folder`, `from_domain`, `since`, `before`, `limit`, `offset`) or pass a read-only `sql` (`SELECT`/`WITH`/`EXPLAIN`) query for aggregations/custom queries returning a pipe-delimited table. |
 | `view_email` | View full details and body of an email by `uid` (fetches from server if not cached or `force_remote=True`; supports `download_attachments=True` and `attachment_dir`, defaulting to `~/Downloads/yahoo_attachments` or temp). |
 | `folder` | Manage IMAP folders (`action="create" \| "rename" \| "delete"`, `name`, `new_name`). `delete` checks that the folder is empty first. |
-| `save_draft` | Save a plain-text email draft to Yahoo's Draft folder (`to`, `subject`, `body`, optional `cc`). |
-| `send_email` | Send an email via Yahoo SMTP (`to`, `subject`, `body`, optional `cc`, gated by `confirm=True`). |
+| `save_draft` | Save an email draft to Yahoo's Draft folder (`to`, `subject`, `body`, optional `cc`, `body_format="plain"\|"markdown"\|"html"`). |
+| `send_email` | Send an email via Yahoo SMTP (`to`, `subject`, `body`, optional `cc`, `body_format="plain"\|"markdown"\|"html"`, gated by `confirm_token`). |
 | `mark_email` | Mark an email as read (`read=True`) or unread (`read=False`). |
 | `move_email` | Move an email by `uid` to `target_folder`. |
 | `delete_email` | Delete an email by `uid` (moves to Trash; permanent delete requires `--allow-permanent-delete`). |
