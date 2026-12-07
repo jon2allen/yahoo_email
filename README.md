@@ -194,6 +194,22 @@ Check sync stats or run custom SQL commands:
 ./db_inspect.py "SELECT uid, sender, subject, size FROM emails WHERE size > 10485760"
 ```
 
+### 8. Workflows (`workflow`)
+Chain `select`, `move`, `delete`, `sync`, and `archive` steps into reusable JSON pipelines powered by `transitions`:
+```bash
+# Define a workflow
+./yahoo_email_cli.py workflow define wells_fargo_move \
+  --steps '[{"type":"sync","folders":["INBOX","Wells"],"days":2},{"type":"select","folder":"INBOX","from_domain":"wellsfargo.com"},{"type":"move","target_folder":"Wells"},{"type":"sync","folders":["INBOX","Wells"],"days":2}]' \
+  --description "Move Wells Fargo emails to Wells"
+
+# List saved workflows
+./yahoo_email_cli.py workflow list
+
+# Preview (dry-run by default) and execute
+./yahoo_email_cli.py workflow run wells_fargo_move
+./yahoo_email_cli.py workflow run wells_fargo_move --execute
+```
+
 ---
 
 ## Cron Integration
@@ -251,6 +267,10 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 | `get_job_status` | Check status, progress, ETA, current item, and per-item results of a background job (`sync_emails`, `bulk_delete_emails`, `bulk_move_emails`, `export_mbox_adhoc`, `run_archive`). |
 | `list_jobs` | List recent background jobs (persisted in SQLite, up to 100 kept). |
 | `cancel_job` | Request clean cancellation of a running background job (marks status as `user_cancelled` in SQLite with the last successful operation). |
+| `define_workflow` | Save or update a named multi-step workflow (`select`, `move`, `delete`, `sync`, `archive`). |
+| `list_workflows` | List saved workflows and their last run status. |
+| `delete_workflow` | Delete a saved workflow definition by name. |
+| `run_workflow` | Run a saved workflow or ad-hoc `steps` list (`dry_run=True` by default; `dry_run=False` runs in background). |
 
 > **Note on Moves & UIDs:** Moving an email in IMAP assigns it a **new UID** in the destination folder. `move_email` and `bulk_move_emails` remove the old `(source_folder, uid)` rows from the local SQLite cache; run a quick incremental sync on the destination folder (`./yahoo_email_cli.py sync -f <folder> -d 1` or `sync_emails(folder="<folder>", days=1)`) to pull the new destination UIDs into the local cache.
 
