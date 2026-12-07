@@ -57,3 +57,38 @@ def test_mcp_folder_tool(monkeypatch):
     assert "Deleted folder 'Archive2026'" in mcp_server.folder(action="delete", name="Archive2026")
     assert "Error: 'new_name' is required" in mcp_server.folder(action="rename", name="Projects")
     assert "Error: Unknown action" in mcp_server.folder(action="purge", name="Projects")
+
+
+def test_workflow_folder_step_validation_and_execution(monkeypatch):
+    import workflows
+
+    assert workflows.validate_steps([{"type": "folder", "action": "create", "name": "Temp"}]) == []
+    assert workflows.validate_steps([{"type": "folder", "action": "rename", "name": "Temp"}]) != []
+    assert workflows.validate_steps([{"type": "folder", "action": "bogus", "name": "Temp"}]) != []
+
+    fake_mail = MagicMock()
+    fake_mail.create.return_value = ("OK", [b"Created"])
+    fake_mail.rename.return_value = ("OK", [b"Renamed"])
+    fake_mail.select.return_value = ("OK", [b"0"])
+    fake_mail.delete.return_value = ("OK", [b"Deleted"])
+
+    class FakeConn:
+        def __enter__(self):
+            return fake_mail
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(client, "IMAPConnectionManager", lambda: FakeConn())
+
+    runner = workflows.WorkflowRunner(
+        steps=[
+            {"type": "folder", "action": "create", "name": "Temp"},
+            {"type": "folder", "action": "rename", "name": "Temp", "new_name": "Temp2"},
+            {"type": "folder", "action": "delete", "name": "Temp2"},
+        ]
+    )
+    out = runner.execute()
+    assert "Created folder 'Temp'" in out
+    assert "Renamed folder 'Temp' to 'Temp2'" in out
+    assert "Deleted folder 'Temp2'" in out

@@ -8,7 +8,7 @@ from transitions import Machine
 import client
 import database
 
-VALID_STEP_TYPES = {"select", "move", "delete", "sync", "archive"}
+VALID_STEP_TYPES = {"select", "move", "delete", "sync", "archive", "folder"}
 TRASH_NAMES = {"trash", "deleted", "deleted items", "bin"}
 MAX_BULK_UIDS = 9000
 
@@ -95,6 +95,14 @@ def validate_steps(steps: list[dict]) -> list[str]:
                         f"Step {idx} (archive): archive '{aname}' targets folder '{d['folder']}', "
                         f"which does not match prior move target '{last_move_target}'."
                     )
+        elif stype == "folder":
+            act = (step.get("action") or "create").strip().lower()
+            if act not in {"create", "rename", "delete"}:
+                errors.append(f"Step {idx} (folder): unknown action '{act}' (valid: create, rename, delete).")
+            if not step.get("name"):
+                errors.append(f"Step {idx} (folder): missing 'name'.")
+            if act == "rename" and not step.get("new_name"):
+                errors.append(f"Step {idx} (folder): missing 'new_name' for rename.")
     return errors
 
 
@@ -177,6 +185,10 @@ class WorkflowRunner:
                 lines.append(f"  {idx}. sync: folders={step['folders']}, days={step.get('days')}")
             elif stype == "archive":
                 lines.append(f"  {idx}. archive: definition '{step['name']}'")
+            elif stype == "folder":
+                act = (step.get("action") or "create").strip().lower()
+                extra = f" -> '{step['new_name']}'" if act == "rename" else ""
+                lines.append(f"  {idx}. folder ({act}): '{step.get('name')}'{extra}")
         lines.append("Re-run with dry_run=False to execute.")
         return "\n".join(lines)
 
@@ -305,6 +317,21 @@ class WorkflowRunner:
                         self.log_lines.append(
                             f"step {idx} archive | ok | name={aname} exported={exp} skipped={res['pre_skipped'] + skp} total_in_mbox={len(updated_ids)}"
                         )
+
+                    elif stype == "folder":
+                        act = (step.get("action") or "create").strip().lower()
+                        fname = step["name"]
+                        if act == "create":
+                            ok, msg = client.create_folder(mail, fname)
+                        elif act == "rename":
+                            ok, msg = client.rename_folder(mail, fname, step["new_name"])
+                        elif act == "delete":
+                            ok, msg = client.delete_folder(mail, fname)
+                        else:
+                            ok, msg = False, f"Unknown folder action '{act}'"
+                        if not ok:
+                            raise RuntimeError(msg)
+                        self.log_lines.append(f"step {idx} folder ({act}) | ok | {msg}")
 
                     if self.job_id:
                         database.update_job(

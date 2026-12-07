@@ -10,6 +10,9 @@ Use this guide when interacting with Yahoo Mail through the `yahoo_email` MCP se
 ## 1. Local Cache vs. Remote IMAP
 - `list_emails` and `search_emails` query the local SQLite cache (`yahoo_mail.db`) in milliseconds. Check `Last synced:` in the output header (or call `db_info`) before assuming the cache is up to date.
 - Emails are uniquely keyed by `(folder, uid)`. Always pass `folder` alongside `uid` to `view_email`, `mark_email`, `move_email`, or `delete_email` if the same UID may exist in multiple folders.
+- Pass `download_attachments=True` to `view_email` to save attachments to `~/Downloads/yahoo_attachments` (or system temp if unavailable), or pass `attachment_dir` to override.
+- Use `folder(action="create"|"rename"|"delete", name=..., new_name=...)` for folder management (`delete` requires an empty folder).
+- Use `save_draft(to, subject, body, cc=None)` to save drafts safely, and `send_email(to, subject, body, cc=None, confirm=True)` to send via SMTP.
 
 ## 2. Searching, SQL & Pagination
 - **Basic lists & filters:** Use `list_emails` or `search_emails` with `query`, `folder`, `from_domain`, `since`, `before`, `unread_only`, `has_attachments`, `limit` (default `20`), and `offset`.
@@ -33,7 +36,7 @@ Use this guide when interacting with Yahoo Mail through the `yahoo_email` MCP se
 - After moving emails, run an incremental sync on the destination folder (`sync_emails(folder="<dest>", days=1)`) to pull the new destination UIDs into the local cache.
 
 ## 5. Workflows (`define_workflow` / `run_workflow`)
-- Use `define_workflow(name, steps, description="")` to save reusable multi-step pipelines (`select`, `move`, `delete`, `sync`, `archive`), or pass `steps` directly to `run_workflow` for one-off runs.
+- Use `define_workflow(name, steps, description="")` to save reusable multi-step pipelines (`select`, `move`, `delete`, `sync`, `archive`, `folder`), or pass `steps` directly to `run_workflow` for one-off runs.
 - `run_workflow` defaults to `dry_run=True` (previews matched counts/MB); pass `dry_run=False` to execute in the background and poll `get_job_status(job_id)`.
 - `sync` steps automatically fall back to a full sync on `target_folder` if a prior `move` happened and incremental `days=N` finds 0 new emails.
 

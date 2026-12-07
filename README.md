@@ -253,7 +253,10 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 | `sync_emails` | Start a background job to sync the local SQLite DB with Yahoo Mail (defaults to `INBOX`; supports `all_folders=True` and incremental `days=N`). Returns a `job_id` for polling. |
 | `list_emails` | List cached emails from the local DB (newest first, compact `uid \| date \| size \| read/unread \| sender \| subject` format) with `folder`, `limit`, `offset`, `unread_only`, `since`, `before`, `from_domain`, total count, and cache age. |
 | `search_emails` | Search cached emails using keyword/filter parameters (`query`, `folder`, `from_domain`, `since`, `before`, `limit`, `offset`) or pass a read-only `sql` (`SELECT`/`WITH`/`EXPLAIN`) query for aggregations/custom queries returning a pipe-delimited table. |
-| `view_email` | View full details and body of an email by `uid` (fetches from server if not cached or `force_remote=True`). |
+| `view_email` | View full details and body of an email by `uid` (fetches from server if not cached or `force_remote=True`; supports `download_attachments=True` and `attachment_dir`, defaulting to `~/Downloads/yahoo_attachments` or temp). |
+| `folder` | Manage IMAP folders (`action="create" \| "rename" \| "delete"`, `name`, `new_name`). `delete` checks that the folder is empty first. |
+| `save_draft` | Save a plain-text email draft to Yahoo's Draft folder (`to`, `subject`, `body`, optional `cc`). |
+| `send_email` | Send an email via Yahoo SMTP (`to`, `subject`, `body`, optional `cc`, gated by `confirm=True`). |
 | `mark_email` | Mark an email as read (`read=True`) or unread (`read=False`). |
 | `move_email` | Move an email by `uid` to `target_folder`. |
 | `delete_email` | Delete an email by `uid` (moves to Trash; permanent delete requires `--allow-permanent-delete`). |
@@ -267,7 +270,7 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 | `get_job_status` | Check status, progress, ETA, current item, and per-item results of a background job (`sync_emails`, `bulk_delete_emails`, `bulk_move_emails`, `export_mbox_adhoc`, `run_archive`). |
 | `list_jobs` | List recent background jobs (persisted in SQLite, up to 100 kept). |
 | `cancel_job` | Request clean cancellation of a running background job (marks status as `user_cancelled` in SQLite with the last successful operation). |
-| `define_workflow` | Save or update a named multi-step workflow (`select`, `move`, `delete`, `sync`, `archive`). |
+| `define_workflow` | Save or update a named multi-step workflow (`select`, `move`, `delete`, `sync`, `archive`, `folder`). |
 | `list_workflows` | List saved workflows and their last run status. |
 | `delete_workflow` | Delete a saved workflow definition by name. |
 | `run_workflow` | Run a saved workflow or ad-hoc `steps` list (`dry_run=True` by default; `dry_run=False` runs in background). |
