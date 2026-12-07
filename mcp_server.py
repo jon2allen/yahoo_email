@@ -445,8 +445,14 @@ def search_emails(
 
 
 @mcp.tool()
-def view_email(uid: str, folder: Optional[str] = None, force_remote: bool = False) -> dict:
-    """View full details and body of an email by UID (optionally specify folder if UID exists in multiple folders)."""
+def view_email(
+    uid: str,
+    folder: Optional[str] = None,
+    force_remote: bool = False,
+    download_attachments: bool = False,
+    attachment_dir: Optional[str] = None,
+) -> dict:
+    """View full details and body of an email by UID (optionally specify folder or download attachments)."""
     database.init_db()
     email_data = database.get_email(uid, folder=folder)
     if not email_data:
@@ -457,6 +463,11 @@ def view_email(uid: str, folder: Optional[str] = None, force_remote: bool = Fals
             res = client.fetch_full_email(mail, email_data["folder"], uid)
             if res:
                 email_data["body_text"], email_data["body_html"] = res
+    if download_attachments:
+        with client.IMAPConnectionManager() as mail:
+            email_data["downloaded_attachments"] = client.fetch_email_attachments(
+                mail, email_data["folder"], uid, output_dir=attachment_dir
+            )
     if client.is_attachment_caching_enabled():
         email_data["attachments"] = database.get_email_attachments(uid, folder=email_data["folder"])
     else:

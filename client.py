@@ -7,6 +7,7 @@ from email.utils import parsedate_to_datetime, parseaddr
 import hashlib
 import mailbox
 import os
+import tempfile
 import re
 import time
 import logging
@@ -549,6 +550,40 @@ def parse_body(msg):
             if msg.get_content_type() == "text/html":
                 body_html = body_text
     return body_text, body_html
+
+def get_default_attachment_dir():
+    """Return ~/Downloads/yahoo_attachments if writable, else a temp directory."""
+    downloads = os.path.join(os.path.expanduser("~"), "Downloads")
+    if os.path.isdir(downloads) and os.access(downloads, os.W_OK):
+        return os.path.join(downloads, "yahoo_attachments")
+    return os.path.join(tempfile.gettempdir(), "yahoo_attachments")
+
+
+def fetch_email_attachments(mail, folder_name, uid, output_dir=None):
+    """Fetch an email from IMAP and save its attachments to output_dir (or default)."""
+    if folder_name.upper() == 'INBOX':
+        folder_name = 'INBOX'
+    target_dir = os.path.expanduser(output_dir) if output_dir else get_default_attachment_dir()
+
+    status, _ = mail.select(folder_name)
+    if status != 'OK':
+        return []
+
+    status, data = mail.uid('fetch', str(uid), '(RFC822)')
+    if status != 'OK' or not data:
+        return []
+
+    for response_part in data:
+        if isinstance(response_part, tuple) and len(response_part) >= 2:
+            msg = email.message_from_bytes(response_part[1])
+            saved = extract_attachments_from_message(
+                msg, uid, folder_name, msg.get("From", "unknown"), target_dir
+            )
+            for att in saved:
+                att["filepath"] = os.path.abspath(os.path.join(target_dir, att["filepath"]))
+            return saved
+    return []
+
 
 def fetch_full_email(mail, folder_name, uid):
     if folder_name.upper() == 'INBOX':
