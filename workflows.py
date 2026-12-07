@@ -54,6 +54,12 @@ def _resolve_select(step: dict) -> tuple[str, list[int], int]:
     )
     if step.get("unread_only"):
         rows = [r for r in rows if not r.get("seen")]
+    if step.get("subject"):
+        subj_needle = str(step["subject"]).lower()
+        rows = [r for r in rows if subj_needle in (r.get("subject") or "").lower()]
+    if step.get("sender"):
+        sender_needle = str(step["sender"]).lower()
+        rows = [r for r in rows if sender_needle in (r.get("sender") or "").lower()]
     uids = [int(r["uid"]) for r in rows]
     total_bytes = sum(int(r.get("size") or 0) for r in rows)
     return folder, uids, total_bytes
