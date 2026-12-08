@@ -301,7 +301,7 @@ class WorkflowRunner:
                         if not d:
                             raise RuntimeError(f"Archive definition '{aname}' not found.")
                         known_ids, cache_hit = database.load_validated_msgid_cache(d)
-                        res = database.resolve_export_targets(
+                        res = database.resolve_archive_targets(
                             folder=d["folder"],
                             where_clause=d["where_clause"],
                             sql_query=d["sql_query"],

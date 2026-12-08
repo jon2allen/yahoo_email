@@ -777,14 +777,7 @@ def bulk_move_emails(uids: list[int], target_folder: str, folder: Optional[str] 
 
 
 def _scan_mbox_ids_for_mcp(output_path: str) -> set[str]:
-    import mailbox
-    if not os.path.exists(output_path):
-        return set()
-    mbox = mailbox.mbox(output_path, create=False)
-    try:
-        return {client._message_dedup_key(msg) for msg in mbox}
-    finally:
-        mbox.close()
+    return client.scan_mbox_message_ids(output_path)
 
 
 @mcp.tool()

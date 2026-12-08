@@ -45,10 +45,13 @@ def sync_cmd(folder=None, all_folders=False, days=None):
                     print(f"Syncing all folders: {folders}")
                     for f in folders:
                         print(f"Syncing '{f}' (days={days})...")
-                        client.sync_folder(mail, f, days=days)
+                        if not client.sync_folder(mail, f, days=days):
+                            print(f"Warning: Sync failed for folder '{f}'.")
                 else:
                     print(f"Syncing folder '{target_folder}' (days={days})...")
-                    client.sync_folder(mail, target_folder, days=days)
+                    if not client.sync_folder(mail, target_folder, days=days):
+                        print(f"Sync failed for folder '{target_folder}'.")
+                        return
             
             print("Sync completed successfully.")
             return
@@ -285,14 +288,7 @@ def _format_selector_summary(d):
 
 
 def _scan_mbox_ids_local(output_path):
-    import mailbox
-    if not os.path.exists(output_path):
-        return set()
-    mbox = mailbox.mbox(output_path, create=False)
-    try:
-        return {client._message_dedup_key(msg) for msg in mbox}
-    finally:
-        mbox.close()
+    return client.scan_mbox_message_ids(output_path)
 
 
 def run_archive_def_once(name, dry_run=False):

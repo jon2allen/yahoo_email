@@ -449,6 +449,8 @@ def _iter_fetch_messages(data):
 
 
 def fetch_and_save_metadata(mail, folder_name, uids, cache_atts=None):
+    if not uids:
+        return
     if folder_name.upper() == 'INBOX':
         folder_name = 'INBOX'
         
@@ -743,6 +745,8 @@ def sanitize_filename(filename):
     except Exception:
         pass
     filename = os.path.basename(filename)
+    filename = re.sub(r'[^\w\-\.]', '_', filename)
+    return filename or "unnamed_file"
     filename = re.sub(r'[^a-zA-Z0-9_\-\.]', '_', filename)
     return filename
 
@@ -827,6 +831,17 @@ def _message_dedup_key(msg, raw_bytes=None):
         payload = msg.get_payload(decode=True) or b""
         h.update(payload.replace(b"\r\n", b"\n").rstrip(b"\n"))
     return f"sha256:{h.hexdigest()}"
+
+
+def scan_mbox_message_ids(output_path):
+    """Scan an existing .mbox file and return its set of deduplication keys."""
+    if not os.path.exists(output_path):
+        return set()
+    mbox = mailbox.mbox(output_path, create=False)
+    try:
+        return {_message_dedup_key(msg) for msg in mbox}
+    finally:
+        mbox.close()
 
 
 def _move_uids_to_trash_server_only(mail, source_folder, uids, trash_folder):

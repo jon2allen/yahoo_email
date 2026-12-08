@@ -158,6 +158,7 @@ def semantic_search_emails(query_text, folder=None, top_k=None, config_path=None
         
     if top_k is None:
         top_k = config.get("semantic_search", {}).get("top_k_results", 20)
+    top_k = max(1, int(top_k))
         
     collection = get_chroma_collection(config_path)
     

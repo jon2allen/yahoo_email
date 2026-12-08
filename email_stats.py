@@ -4,9 +4,7 @@ import os
 from datetime import datetime, timedelta
 from collections import Counter
 import database
-
-def get_db_path():
-    return database.get_db_path()
+from database import get_db_path
 
 def get_top_senders_by_size(limit=10):
     """Get top senders by total email size"""

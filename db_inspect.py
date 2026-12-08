@@ -4,20 +4,15 @@ import os
 import sys
 import argparse
 
-DB_FILE = 'yahoo_mail.db'
-
-def get_db_path():
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    return os.path.join(script_dir, DB_FILE)
+import database
+from database import get_db_path
 
 def get_connection():
     db_path = get_db_path()
     if not os.path.exists(db_path):
         print(f"Error: Database file not found at {db_path}. Please initialize the DB first using the CLI.")
         sys.exit(1)
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
-    return conn
+    return database.get_connection()
 
 def show_stats():
     db_path = get_db_path()
