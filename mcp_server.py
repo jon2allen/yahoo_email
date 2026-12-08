@@ -77,6 +77,8 @@ def _handle_shutdown(signum=None, frame=None) -> None:
 
 atexit.register(_handle_shutdown)
 signal.signal(signal.SIGTERM, _handle_shutdown)
+if hasattr(signal, "SIGBREAK"):
+    signal.signal(signal.SIGBREAK, _handle_shutdown)
 
 
 @mcp.tool()

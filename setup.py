@@ -34,7 +34,7 @@ def setup_credentials() -> None:
     cache_atts = "true" if att_ans in ("y", "yes") else "false"
 
     creds_path = os.path.join(SCRIPT_DIR, "yahoo.txt")
-    with open(creds_path, "w") as f:
+    with open(creds_path, "w", encoding="utf-8") as f:
         f.write(
             f"{email_addr}\n{app_password}\n{IMAP_SERVER}\n"
             f"CACHE_ATTACHMENTS={cache_atts}\nSYNC_BATCH_SIZE=100\nSYNC_NOOP=true\n"
@@ -43,6 +43,9 @@ def setup_credentials() -> None:
 
 
 def setup_cron() -> None:
+    if os.name == "nt":
+        print("Cron setup is Unix-only; use Windows Task Scheduler on Windows.")
+        return
     ans = input("\nSet up automatic cron resyncs (every 24h for all folders + hourly INBOX at :15)? [y/N]: ").strip().lower()
     if ans not in ("y", "yes"):
         print("Skipping cron setup.")
@@ -91,13 +94,18 @@ def run_background_sync() -> None:
         return
 
     log_path = os.path.join(SCRIPT_DIR, "sync.log")
-    log_file = open(log_path, "a")
+    log_file = open(log_path, "a", encoding="utf-8")
+    popen_kwargs = (
+        {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+        if os.name == "nt"
+        else {"start_new_session": True}
+    )
     proc = subprocess.Popen(
         [sys.executable, os.path.join(SCRIPT_DIR, "yahoo_email_cli.py"), "sync", "-a"],
         cwd=SCRIPT_DIR,
         stdout=log_file,
         stderr=subprocess.STDOUT,
-        start_new_session=True,
+        **popen_kwargs,
     )
     print(f"Background sync started (PID {proc.pid}). Logging to {log_path}.")
     print("Monitoring progress via db_inspect.py (press Ctrl+C to exit monitoring; sync will keep running)...\n")

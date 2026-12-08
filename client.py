@@ -61,7 +61,7 @@ def read_credentials(file_path=None):
     for path in paths_to_try:
         if os.path.exists(path):
             try:
-                with open(path, 'r') as f:
+                with open(path, 'r', encoding='utf-8') as f:
                     lines = [line.strip() for line in f.readlines() if line.strip()]
                     if len(lines) >= 3:
                         return lines[0], lines[1], lines[2]
@@ -89,7 +89,7 @@ def read_sync_settings(file_path=None):
     for path in paths_to_try:
         if os.path.exists(path):
             try:
-                with open(path, 'r') as f:
+                with open(path, 'r', encoding='utf-8') as f:
                     for line in f:
                         s = line.strip()
                         if "=" not in s:
@@ -745,8 +745,13 @@ def sanitize_filename(filename):
     except Exception:
         pass
     filename = os.path.basename(filename)
-    filename = re.sub(r'[^\w\-\.]', '_', filename)
-    return filename or "unnamed_file"
+    filename = re.sub(r'[^\w\-\.]', '_', filename).rstrip(' .')
+    if not filename:
+        return "unnamed_file"
+    stem = os.path.splitext(filename)[0].upper()
+    if stem in {"CON", "PRN", "AUX", "NUL"} or re.fullmatch(r"(COM|LPT)[1-9]", stem):
+        filename = f"_{filename}"
+    return filename
     filename = re.sub(r'[^a-zA-Z0-9_\-\.]', '_', filename)
     return filename
 

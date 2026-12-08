@@ -507,6 +507,9 @@ def import_mbox_cmd(input_path, target_folder):
         print(f"Import error: {e}")
 
 def main():
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description="Yahoo Mail CLI Client")
     subparsers = parser.add_subparsers(dest="command", help="Available commands")
     
@@ -735,7 +738,7 @@ def main():
         if action == "define":
             raw = args.steps
             if args.steps_file:
-                with open(args.steps_file, "r") as f:
+                with open(args.steps_file, "r", encoding="utf-8") as f:
                     raw = f.read()
             if not raw:
                 print("Error: provide --steps '<json>' or --file <path>.")
@@ -770,7 +773,7 @@ def main():
                     sys.exit(1)
                 resolved_steps = json.loads(w["steps_json"])
             elif args.steps or args.steps_file:
-                raw = open(args.steps_file, "r").read() if args.steps_file else args.steps
+                raw = open(args.steps_file, "r", encoding="utf-8").read() if args.steps_file else args.steps
                 resolved_steps = json.loads(raw)
             else:
                 print("Error: provide a workflow name, --steps '<json>', or --file <path>.")
