@@ -33,7 +33,7 @@ An offline-first, highly resilient Command Line Interface (CLI) client for Yahoo
 
 ### Installation
 
-Requires Python 3.10+. Install from PyPI or editable from a local clone:
+Requires Python 3.10+ (supported on **Linux** and **macOS**; **Windows** is untested). Install from PyPI or editable from a local clone:
 
 ```bash
 pip install yahoo-email
