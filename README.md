@@ -6,7 +6,7 @@ An offline-first, highly resilient Command Line Interface (CLI) client for Yahoo
 
 - **Offline-First Hybrid Caching**: Syncs email headers, sizes, and read flags into a local SQLite database (`yahoo_mail.db`).
 - **Resilient Sync Engine**: Automatically recovers from connection timeouts or Yahoo IMAP drops. Uses a 30-attempt auto-retry reconnect loop and resumes exactly where it left off.
-- **Rolling Time Window Sync**: Supports synchronization scoped to the past $N$ days (using the `--days` flag), reducing execution time by **up to 97%** by checking only recent changes.
+- **Rolling Time Window Sync**: Supports synchronization scoped to the past `N` days (using the `--days` flag), reducing execution time by **up to 97%** by checking only recent changes.
 - **Fast Local Search**: Full-text keyword searches across Sender, Subject, and cached Body fields in milliseconds.
 - **Remote IMAP Search**: Runs queries directly on the Yahoo server on-demand and caches the metadata for new results on-the-fly.
 - **On-Demand Content Fetching**: Downloads and caches full email bodies only when viewed.
@@ -17,12 +17,31 @@ An offline-first, highly resilient Command Line Interface (CLI) client for Yahoo
 ## Project Structure
 
 - `yahoo_email_cli.py`: Main CLI tool mapping user commands to operations.
-- `client.py`: IMAP SSL client logic, folder management, sync loop, and keep-alives.
-- `database.py`: Local SQLite schema creation, CRUD functions, and search routines.
+- `client.py`: IMAP/SMTP client logic, folder management, mbox export/import, and sync loop.
+- `database.py`: Local SQLite schema creation, CRUD functions, jobs, archive defs, and search routines.
+- `mcp_server.py`: FastMCP server exposing Yahoo Mail tools over stdio or HTTPS.
+- `workflows.py`: State-machine workflow engine (`select`, `move`, `delete`, `sync`, `archive`, `folder`).
+- `semantic_search.py`: Optional ChromaDB vector indexing and semantic search.
+- `email_stats.py`: Email size/frequency statistics helper.
 - `db_inspect.py`: Ad-hoc SQL query tool and caching statistic viewer.
+- `setup.py`: Interactive setup wizard for credentials, DB init, and cron.
 - `cron_sync.sh`: Shell script to run automated background syncs via cron.
+- `pyproject.toml`: Package metadata and dependencies (`mcp`, `transitions`, `markdown`; optional `[semantic]`).
+- `SKILL.md`, `skill_cli.md`, `skill_mcp.md`: Agent skill guides for CLI and MCP usage.
 
 ## Setup & Configuration
+
+### Installation
+
+Requires Python 3.10+. Install from PyPI or editable from a local clone:
+
+```bash
+pip install yahoo-email
+# Or from source:
+pip install -e .
+# Optional semantic search support (ChromaDB):
+pip install -e ".[semantic]"
+```
 
 ### Quick Setup (Interactive)
 
@@ -66,6 +85,10 @@ yourname@yahoo.com
 your-app-password-here
 export.imap.mail.yahoo.com
 ```
+Protect your credentials file:
+```bash
+chmod 600 yahoo.txt
+```
 
 > **Note (Yahoo IMAP Folder Limits):**
 > - Standard `imap.mail.yahoo.com` caps each folder at the most recent **10,000** messages.
@@ -90,7 +113,7 @@ Syncs your inbox folder. If the connection fails mid-sync, run it again to resum
 *Optional parameters:*
 - `--folder <name>` or `-f <name>`: Sync a specific folder (defaults to `INBOX`). Case-insensitive input for standard folder names (e.g., `inbox` or `Inbox` normalizes to `INBOX`).
 - `--all` or `-a`: Sync all folders on the server.
-- `--days <number>` or `-d <number>`: Limit sync to emails received in the last $N$ days (highly recommended for fast cron or daily updates).
+- `--days <number>` or `-d <number>`: Limit sync to emails received in the last `N` days (highly recommended for fast cron or daily updates).
 
 *Examples:*
 ```bash
@@ -141,6 +164,13 @@ Fetches and displays the full text of the email. Automatically caches it locally
 # Bulk move emails matching a SQL WHERE clause (capped at 9,000 per run unless --batch)
 ./yahoo_email_cli.py bulk-move --where "date < '2023-01-01'" --to "Archive" --dry-run
 ./yahoo_email_cli.py bulk-move -f INBOX --where "sender LIKE '%@old-domain.com'" --to "Archive" --batch --batch-delay 5 -y
+
+# List server folders or create a new folder
+./yahoo_email_cli.py folders
+./yahoo_email_cli.py create-folder "Projects"
+
+# Import an .mbox file into a server folder
+./yahoo_email_cli.py import-mbox backup.mbox "Archive"
 ```
 
 `bulk-move` selects emails by a SQL `WHERE` clause against the local DB. By default it caps at 9,000 emails per run; `--batch` processes all matches in 9,000-email chunks with an optional `--batch-delay` (seconds) pause between chunks. `--dry-run` previews the match count and a sample without moving anything.
@@ -223,11 +253,11 @@ To keep your local database updated automatically in the background, you can sch
 2. Append a line to run the synchronization script. By default, the script executes a fast rolling sync of the past 2 days (`--days 2`) across all folders:
    ```cron
    # Run sync every 15 minutes
-   */15 * * * * /home/jon2allen/github/yahoo_email/cron_sync.sh
+   */15 * * * * /path/to/yahoo_email/cron_sync.sh
    ```
 3. Monitor logs in real-time (output is unbuffered):
    ```bash
-   tail -f /home/jon2allen/github/yahoo_email/sync.log
+   tail -f /path/to/yahoo_email/sync.log
    ```
 
 To run a full manual sync through the cron script, you can pass arguments directly to bypass the default 2-day limit:
@@ -235,10 +265,6 @@ To run a full manual sync through the cron script, you can pass arguments direct
 # Forces a full sync of all folders
 ./cron_sync.sh --all
 ```
-
-## License
-
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
 
 ## MCP Server
 
@@ -288,7 +314,7 @@ Example `mcp_config.json` entry:
   "mcpServers": {
     "yahoo_email": {
       "command": "/usr/bin/python3",
-      "args": ["/home/jon2allen/github/yahoo_email/mcp_server.py"]
+      "args": ["/path/to/yahoo_email/mcp_server.py"]
     }
   }
 }
@@ -311,3 +337,7 @@ Example `mcp_config.json` entry:
   }
 }
 ```
+
+## License
+
+This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
