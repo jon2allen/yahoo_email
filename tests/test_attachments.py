@@ -9,6 +9,7 @@ def test_default_attachment_dir_downloads_or_temp(tmp_path, monkeypatch):
     downloads = fake_home / "Downloads"
     downloads.mkdir(parents=True)
     monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("USERPROFILE", str(fake_home))
 
     assert client.get_default_attachment_dir() == str(downloads / "yahoo_attachments")
 
