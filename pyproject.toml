@@ -1,0 +1,77 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "yahoo-email"
+version = "0.6.0"
+description = "Offline-first Yahoo Mail CLI client, SQLite cache, workflow engine, and MCP server"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [
+    { name = "Jon Allen" },
+]
+keywords = ["yahoo", "email", "imap", "cli", "mcp", "sqlite"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Communications :: Email",
+]
+dependencies = [
+    "mcp>=1.0.0",
+    "transitions>=0.9.0",
+    "markdown>=3.5",
+]
+
+[project.optional-dependencies]
+semantic = [
+    "chromadb>=0.5.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/jon2allen/yahoo_email"
+Repository = "https://github.com/jon2allen/yahoo_email"
+
+[project.scripts]
+yahoo-email = "yahoo_email_cli:main"
+yahoo-email-mcp = "mcp_server:main"
+
+[tool.hatch.build.targets.sdist]
+only-include = [
+    "pyproject.toml",
+    "README.md",
+    "LICENSE",
+    "client.py",
+    "database.py",
+    "db_inspect.py",
+    "email_stats.py",
+    "mcp_server.py",
+    "query_emails.py",
+    "semantic_search.py",
+    "setup.py",
+    "workflows.py",
+    "yahoo_email_cli.py",
+    "tests/",
+]
+
+[tool.hatch.build.targets.wheel]
+only-include = [
+    "client.py",
+    "database.py",
+    "db_inspect.py",
+    "email_stats.py",
+    "mcp_server.py",
+    "query_emails.py",
+    "semantic_search.py",
+    "setup.py",
+    "workflows.py",
+    "yahoo_email_cli.py",
+]
