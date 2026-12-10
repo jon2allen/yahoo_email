@@ -1104,9 +1104,18 @@ def define_workflow(name: str, steps: list[dict], description: str = "") -> str:
 
 
 @mcp.tool()
-def list_workflows() -> str:
-    """List saved workflows and their last run status."""
+def list_workflows(name: Optional[str] = None) -> str:
+    """List saved workflows, or return the raw JSON definition for a single workflow by name."""
     database.init_db()
+    if name:
+        w = database.get_workflow(name)
+        if not w:
+            return f"Workflow '{name}' not found."
+        try:
+            steps_pretty = json.dumps(json.loads(w["steps_json"]), indent=2)
+        except Exception:
+            steps_pretty = w["steps_json"]
+        return steps_pretty
     wfs = database.list_workflows()
     if not wfs:
         return "No workflows defined."

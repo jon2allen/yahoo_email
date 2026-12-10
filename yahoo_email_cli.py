@@ -632,6 +632,9 @@ def main():
 
     wf_sub.add_parser("list", help="List saved workflows")
 
+    wf_show = wf_sub.add_parser("show", help="Show raw JSON steps for a saved workflow")
+    wf_show.add_argument("name", help="Workflow name")
+
     wf_del = wf_sub.add_parser("delete", help="Delete a saved workflow")
     wf_del.add_argument("name", help="Workflow name")
 
@@ -759,6 +762,15 @@ def main():
                 for w in wfs:
                     step_types = " -> ".join(s.get("type", "?") for s in json.loads(w["steps_json"]))
                     print(f"{w['name']} | {step_types} | {w['run_count']} | {w['last_status'] or 'never'} | {w['last_run_at'] or 'never'} | {w['description'] or ''}")
+        elif action == "show":
+            w = database.get_workflow(args.name)
+            if not w:
+                print(f"Workflow '{args.name}' not found.")
+                sys.exit(1)
+            try:
+                print(json.dumps(json.loads(w["steps_json"]), indent=2))
+            except Exception:
+                print(w["steps_json"])
         elif action == "delete":
             if database.delete_workflow(args.name):
                 print(f"Deleted workflow '{args.name}'.")
