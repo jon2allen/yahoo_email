@@ -379,7 +379,12 @@ def _format_compact_emails(rows: list[dict], total: int, offset: int, folder: Op
         else:
             att_cnt = r.get('attachment_count') or 0
             att_str = "1 attachment" if att_cnt == 1 else f"{att_cnt} attachments"
-        lines.append(f"{r.get('folder', '')} | {r['uid']} | {r.get('date', '')} | {size_str} | {seen_str} | {att_str} | {r.get('sender', '')} | {r.get('subject', '')}")
+        who = (
+            f"to: {r['recipient']}"
+            if (r.get("folder") or "").lower() in {"sent", "sent items"} and r.get("recipient")
+            else r.get("sender", "")
+        )
+        lines.append(f"{r.get('folder', '')} | {r['uid']} | {r.get('date', '')} | {size_str} | {seen_str} | {att_str} | {who} | {r.get('subject', '')}")
     return "\n".join(lines)
 
 

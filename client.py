@@ -458,9 +458,9 @@ def fetch_and_save_metadata(mail, folder_name, uids, cache_atts=None):
     if cache_atts is None:
         cache_atts = is_attachment_caching_enabled()
     fetch_items = (
-        '(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID)] RFC822.SIZE FLAGS BODYSTRUCTURE)'
+        '(BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID)] RFC822.SIZE FLAGS BODYSTRUCTURE)'
         if cache_atts
-        else '(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID)] RFC822.SIZE FLAGS)'
+        else '(BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID)] RFC822.SIZE FLAGS)'
     )
     status, data = mail.uid('fetch', uids_str, fetch_items)
     if status != 'OK' or not data:
@@ -482,6 +482,7 @@ def fetch_and_save_metadata(mail, folder_name, uids, cache_atts=None):
             msg = email.message_from_bytes(header_bytes)
             
             sender = decode_mime_header(msg.get("From"), default="N/A")
+            recipient = decode_mime_header(msg.get("To"), default="") or None
             subject = decode_mime_header(msg.get("Subject"), default="N/A")
             
             raw_date = msg.get("Date")
@@ -512,6 +513,7 @@ def fetch_and_save_metadata(mail, folder_name, uids, cache_atts=None):
                 'message_id': msg_id,
                 'folder': folder_name,
                 'sender': sender,
+                'recipient': recipient,
                 'subject': subject,
                 'date': send_date,
                 'size': size,

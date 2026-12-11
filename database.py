@@ -60,6 +60,10 @@ def init_db():
             conn.execute("ALTER TABLE emails ADD COLUMN attachment_count INTEGER DEFAULT 0")
         except sqlite3.OperationalError:
             pass
+        try:
+            conn.execute("ALTER TABLE emails ADD COLUMN recipient TEXT")
+        except sqlite3.OperationalError:
+            pass
 
         # Migrate legacy `emails` table with single-column PK (uid) to composite PK (folder, uid)
         pk_cols = [
@@ -74,6 +78,7 @@ def init_db():
                 message_id TEXT,
                 folder TEXT REFERENCES folders(name),
                 sender TEXT,
+                recipient TEXT,
                 subject TEXT,
                 date TEXT,
                 size INTEGER,
@@ -89,12 +94,12 @@ def init_db():
             """)
             conn.execute("""
             INSERT OR IGNORE INTO emails_new (
-                uid, message_id, folder, sender, subject, date, size, seen,
+                uid, message_id, folder, sender, recipient, subject, date, size, seen,
                 body_text, body_html, attachments_checked, vector_indexed,
                 has_attachments, attachment_count
             )
             SELECT
-                uid, message_id, folder, sender, subject, date, size, seen,
+                uid, message_id, folder, sender, recipient, subject, date, size, seen,
                 body_text, body_html, attachments_checked, vector_indexed,
                 has_attachments, attachment_count
             FROM emails
@@ -231,14 +236,16 @@ def _insert_emails_on_conn(conn, emails_data):
     if not emails_data:
         return
     for row in emails_data:
+        row.setdefault('recipient', None)
         row.setdefault('has_attachments', 0)
         row.setdefault('attachment_count', 0)
     conn.executemany("""
-    INSERT INTO emails (uid, message_id, folder, sender, subject, date, size, seen, has_attachments, attachment_count)
-    VALUES (:uid, :message_id, :folder, :sender, :subject, :date, :size, :seen, :has_attachments, :attachment_count)
+    INSERT INTO emails (uid, message_id, folder, sender, recipient, subject, date, size, seen, has_attachments, attachment_count)
+    VALUES (:uid, :message_id, :folder, :sender, :recipient, :subject, :date, :size, :seen, :has_attachments, :attachment_count)
     ON CONFLICT(folder, uid) DO UPDATE SET
         message_id = excluded.message_id,
         sender = excluded.sender,
+        recipient = excluded.recipient,
         subject = excluded.subject,
         date = excluded.date,
         size = excluded.size,
@@ -369,7 +376,7 @@ def list_emails(folder_name=None, limit=50, offset=0, unread_only=False, since=N
             cursor.execute(f"SELECT COUNT(*) FROM emails WHERE {where_sql}", params)
             total = cursor.fetchone()[0]
 
-        query = f"SELECT uid, folder, sender, subject, date, size, seen, attachment_count FROM emails WHERE {where_sql} ORDER BY (date = 'N/A') ASC, date DESC, uid DESC LIMIT ? OFFSET ?"
+        query = f"SELECT uid, folder, sender, recipient, subject, date, size, seen, attachment_count FROM emails WHERE {where_sql} ORDER BY (date = 'N/A') ASC, date DESC, uid DESC LIMIT ? OFFSET ?"
         cursor.execute(query, params + [limit, offset])
         rows = [dict(row) for row in cursor.fetchall()]
         return (rows, total) if return_total else rows
@@ -383,9 +390,9 @@ def search_emails(search_query="", folder_name=None, limit=50, offset=0, since=N
         has_attachments=has_attachments,
     )
     for word in (search_query or "").split():
-        clauses.append("(sender LIKE ? OR subject LIKE ? OR body_text LIKE ?)")
+        clauses.append("(sender LIKE ? OR recipient LIKE ? OR subject LIKE ? OR body_text LIKE ?)")
         wildcard_word = f"%{word}%"
-        params.extend([wildcard_word, wildcard_word, wildcard_word])
+        params.extend([wildcard_word, wildcard_word, wildcard_word, wildcard_word])
 
     where_sql = " AND ".join(clauses)
 
@@ -396,7 +403,7 @@ def search_emails(search_query="", folder_name=None, limit=50, offset=0, since=N
             cursor.execute(f"SELECT COUNT(*) FROM emails WHERE {where_sql}", params)
             total = cursor.fetchone()[0]
 
-        query = f"SELECT uid, folder, sender, subject, date, size, seen, attachment_count FROM emails WHERE {where_sql} ORDER BY (date = 'N/A') ASC, date DESC, uid DESC LIMIT ? OFFSET ?"
+        query = f"SELECT uid, folder, sender, recipient, subject, date, size, seen, attachment_count FROM emails WHERE {where_sql} ORDER BY (date = 'N/A') ASC, date DESC, uid DESC LIMIT ? OFFSET ?"
         cursor.execute(query, params + [limit, offset])
         rows = [dict(row) for row in cursor.fetchall()]
         return (rows, total) if return_total else rows

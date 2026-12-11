@@ -42,3 +42,25 @@ def test_query_emails_where_rejects_injection_tokens(temp_db):
 def test_query_emails_where_invalid_column_raises_operational_error(temp_db):
     with pytest.raises(sqlite3.OperationalError):
         database.query_emails_where("INBOX", "nonexistent_col = 'x'")
+
+
+def test_recipient_column_migration_and_search(temp_db):
+    database.insert_emails(
+        [
+            {
+                "uid": 101,
+                "message_id": "<101@test>",
+                "folder": "Sent",
+                "sender": "me@yahoo.com",
+                "recipient": "Alice <alice@example.com>, Bob <bob@example.com>",
+                "subject": "Project update",
+                "date": "2026-12-11 10:00:00",
+                "size": 512,
+                "seen": 1,
+            }
+        ]
+    )
+    rows = database.search_emails("bob@example.com", folder_name="Sent")
+    assert len(rows) == 1
+    assert rows[0]["uid"] == 101
+    assert "Alice" in rows[0]["recipient"]
