@@ -271,6 +271,7 @@ def db_info() -> str:
     db_path = database.get_db_path()
     db_size_kb = os.path.getsize(db_path) / 1024 if os.path.exists(db_path) else 0.0
     lines = [
+        f"Server Version: {_MCP_VERSION}",
         f"Database Path: {db_path}",
         f"Database Size: {db_size_kb:.2f} KB",
         "",

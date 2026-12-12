@@ -284,7 +284,7 @@ To run a full manual sync through the cron script, you can pass arguments direct
 | Tool | Description |
 | :--- | :--- |
 | `list_folders` | List all folders on the Yahoo Mail server. |
-| `db_info` | Show local SQLite database stats (path, size, folders with `UIDVALIDITY` & `Last synced`, read/unread/cached counts, per-folder counts & sizes). |
+| `db_info` | Show server version (`0.6.1`) and local SQLite database stats (path, size, folders with `UIDVALIDITY` & `Last synced`, read/unread/cached counts, per-folder counts & sizes). Ask your MCP client to run `db_info` to check the active server version. |
 | `sync_emails` | Start a background job to sync the local SQLite DB with Yahoo Mail (defaults to `INBOX`; supports `all_folders=True` and incremental `days=N`). Returns a `job_id` for polling. |
 | `list_emails` | List cached emails from the local DB (newest first, compact `uid \| date \| size \| read/unread \| sender \| subject` format) with `folder`, `limit`, `offset`, `unread_only`, `since`, `before`, `from_domain`, total count, and cache age. |
 | `search_emails` | Search cached emails using keyword/filter parameters (`query`, `folder`, `from_domain`, `since`, `before`, `limit`, `offset`) or pass a read-only `sql` (`SELECT`/`WITH`/`EXPLAIN`) query for aggregations/custom queries returning a pipe-delimited table. |
