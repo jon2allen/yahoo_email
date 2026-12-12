@@ -513,6 +513,29 @@ def main():
     parser = argparse.ArgumentParser(description="Yahoo Mail CLI Client")
     subparsers = parser.add_subparsers(dest="command", help="Available commands")
     
+    try:
+        from importlib.metadata import version as _pkg_version
+        _ver = _pkg_version("yahoo-email")
+    except Exception:
+        _ver = "0.6.1"
+    _banner = (
+        "****************************************\n"
+        f"*  Yahoo Mail CLI Client v{_ver:<13}*\n"
+        "*  Copyright Jon Allen 2026            *\n"
+        "*  MIT License                         *\n"
+        "****************************************"
+    )
+    class _VersionAction(argparse.Action):
+        def __init__(self, option_strings, dest=argparse.SUPPRESS, default=argparse.SUPPRESS, version=None, **kwargs):
+            super().__init__(option_strings=option_strings, dest=dest, default=default, nargs=0, **kwargs)
+            self.version = version
+
+        def __call__(self, parser, namespace, values, option_string=None):
+            print(self.version)
+            parser.exit()
+
+    parser.add_argument("--version", "-V", action=_VersionAction, version=_banner, help="Show program's version number and exit")
+
     subparsers.add_parser("init", help="Initialize the local SQLite database")
     
     sync_parser = subparsers.add_parser("sync", help="Synchronize local database with Yahoo mail server")

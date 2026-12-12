@@ -23,7 +23,15 @@ import database
 import json
 import workflows
 
+try:
+    from importlib.metadata import version as _pkg_version
+    _MCP_VERSION = _pkg_version("yahoo-email")
+except Exception:
+    _MCP_VERSION = "0.6.1"
+
 mcp = FastMCP("yahoo_email")
+if hasattr(mcp, "_mcp_server"):
+    mcp._mcp_server.version = _MCP_VERSION
 ALLOW_PERMANENT_DELETE = False
 ALLOW_SEND = False
 TRASH_NAMES = {"trash", "deleted", "deleted items", "bin"}

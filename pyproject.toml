@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "yahoo-email"
-version = "0.6.0"
+version = "0.6.1"
 description = "Offline-first Yahoo Mail CLI client, SQLite cache, workflow engine, and MCP server"
 readme = "README.md"
 license = { file = "LICENSE" }

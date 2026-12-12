@@ -24,6 +24,8 @@ An offline-first, highly resilient Command Line Interface (CLI) client for Yahoo
 - `semantic_search.py`: Optional ChromaDB vector indexing and semantic search.
 - `email_stats.py`: Email size/frequency statistics helper.
 - `db_inspect.py`: Ad-hoc SQL query tool and caching statistic viewer.
+- `backfill_recipients.py`: One-off utility to backfill missing `recipient` (`To`) headers for existing DB rows.
+- `vacuum_db.py`: Compact `yahoo_mail.db` by checkpointing WAL and running SQLite `VACUUM`.
 - `setup.py`: Interactive setup wizard for credentials, DB init, and cron.
 - `cron_sync.sh`: Shell script to run automated background syncs via cron.
 - `pyproject.toml`: Package metadata and dependencies (`mcp`, `transitions`, `markdown`; optional `[semantic]`).
@@ -101,7 +103,14 @@ chmod 600 yahoo.txt
    ```bash
    ./yahoo_email_cli.py init
    ```
-   *(Safe to run on an existing `yahoo_mail.db` - it only creates missing tables/columns to bring the database up to the current schema without overwriting existing data.)*
+   *(Safe to run on an existing `yahoo_mail.db` - it only creates missing tables/columns to bring the database up to the current schema without overwriting existing data. If upgrading an older DB and you want `recipient` populated for previously synced emails, run `python backfill_recipients.py`.)*
+
+To reclaim disk space after large deletes or bulk moves (**all MCP servers and batch/cron jobs must be stopped** before running):
+```text
+$ python vacuum_db.py
+Vacuuming /path/to/yahoo_email/yahoo_mail.db (current size: 74.96 MB)...
+Done. New size: 67.50 MB (saved 7.45 MB).
+```
 
 ## Usage
 
