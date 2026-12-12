@@ -18,7 +18,7 @@ An offline-first, highly resilient Command Line Interface (CLI) client for Yahoo
 
 - `yahoo_email_cli.py`: Main CLI tool mapping user commands to operations.
 - `client.py`: IMAP/SMTP client logic, folder management, mbox export/import, and sync loop.
-- `database.py`: Local SQLite schema creation, CRUD functions, jobs, archive defs, and search routines.
+- `database.py`: Local SQLite schema creation, CRUD functions, jobs, archive defs, and search routines (see [schema.md](schema.md)).
 - `mcp_server.py`: FastMCP server exposing Yahoo Mail tools over stdio or HTTPS.
 - `workflows.py`: State-machine workflow engine (`select`, `move`, `delete`, `sync`, `archive`, `folder`).
 - `semantic_search.py`: Optional ChromaDB vector indexing and semantic search.
