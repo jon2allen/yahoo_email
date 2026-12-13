@@ -661,11 +661,11 @@ def main():
     wf_del = wf_sub.add_parser("delete", help="Delete a saved workflow")
     wf_del.add_argument("name", help="Workflow name")
 
-    wf_run = wf_sub.add_parser("run", help="Run a saved workflow by name or ad-hoc JSON steps (dry-run by default)")
+    wf_run = wf_sub.add_parser("run", help="Run a saved workflow by name or ad-hoc JSON steps")
     wf_run.add_argument("name", nargs="?", help="Saved workflow name")
     wf_run.add_argument("--steps", help="Ad-hoc JSON array of step objects")
     wf_run.add_argument("--file", dest="steps_file", help="Path to JSON file containing steps array")
-    wf_run.add_argument("--execute", action="store_true", help="Actually execute (default is dry-run preview)")
+    wf_run.add_argument("--dry-run", action="store_true", help="Preview workflow without executing")
     
     args = parser.parse_args()
     
@@ -814,7 +814,7 @@ def main():
                 print("Error: provide a workflow name, --steps '<json>', or --file <path>.")
                 sys.exit(1)
             runner = workflows.WorkflowRunner(resolved_steps, workflow_name=args.name)
-            if not args.execute:
+            if args.dry_run:
                 print(runner.preview())
             else:
                 print(runner.execute())

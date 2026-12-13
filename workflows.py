@@ -9,6 +9,7 @@ import client
 import database
 
 VALID_STEP_TYPES = {"select", "move", "delete", "sync", "archive", "folder"}
+VALID_WHEN_KEYS = {"selected_gt", "selected_eq", "moved_gt", "moved_eq", "deleted_gt", "deleted_eq"}
 TRASH_NAMES = {"trash", "deleted", "deleted items", "bin"}
 MAX_BULK_UIDS = 9000
 
@@ -65,6 +66,25 @@ def _resolve_select(step: dict) -> tuple[str, list[int], int]:
     return folder, uids, total_bytes
 
 
+def _check_when(when: Optional[dict], ctx: dict) -> bool:
+    """Evaluate a declarative `when` condition dict against WorkflowRunner.ctx."""
+    if not when:
+        return True
+    metrics = {
+        "selected": len(ctx.get("uids") or []),
+        "moved": int(ctx.get("moved") or 0),
+        "deleted": int(ctx.get("deleted") or 0),
+    }
+    for key, target in when.items():
+        field, op = key.rsplit("_", 1)
+        val = metrics[field]
+        if op == "gt" and not (val > target):
+            return False
+        if op == "eq" and not (val == target):
+            return False
+    return True
+
+
 def validate_steps(steps: list[dict]) -> list[str]:
     """Return a list of validation error strings (empty if valid)."""
     errors = []
@@ -80,6 +100,16 @@ def validate_steps(steps: list[dict]) -> list[str]:
         if stype not in VALID_STEP_TYPES:
             errors.append(f"Step {idx}: unknown type '{stype}' (valid: {sorted(VALID_STEP_TYPES)}).")
             continue
+        when = step.get("when")
+        if when is not None:
+            if not isinstance(when, dict) or not when:
+                errors.append(f"Step {idx} ({stype}): 'when' must be a non-empty object.")
+            else:
+                for wk, wv in when.items():
+                    if wk not in VALID_WHEN_KEYS:
+                        errors.append(f"Step {idx} ({stype}): unknown 'when' key '{wk}' (valid: {sorted(VALID_WHEN_KEYS)}).")
+                    elif isinstance(wv, bool) or not isinstance(wv, int):
+                        errors.append(f"Step {idx} ({stype}): 'when.{wk}' must be an integer.")
         if stype == "move":
             if not step.get("target_folder"):
                 errors.append(f"Step {idx} (move): missing 'target_folder'.")
@@ -230,6 +260,17 @@ class WorkflowRunner:
                             current_item=f"step {idx}/{total_steps}: {stype}",
                             processed=idx - 1,
                         )
+
+                    if step.get("when") and not _check_when(step["when"], self.ctx):
+                        self.log_lines.append(f"step {idx} {stype} | skipped | when={step['when']}")
+                        if self.job_id:
+                            database.update_job(
+                                self.job_id,
+                                processed=idx,
+                                succeeded=idx,
+                                lines="\n".join(self.log_lines),
+                            )
+                        continue
 
                     if stype == "select":
                         folder, uids, total_bytes = _resolve_select(step)

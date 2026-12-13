@@ -34,4 +34,4 @@ Use this guide when operating `yahoo_email_cli.py`, `db_inspect.py`, and `setup.
 ## 5. Workflows (`workflow define` / `run`)
 - Define reusable JSON pipelines: `./yahoo_email_cli.py workflow define <name> --steps '<json>'` (or `--file steps.json`).
 - List or delete: `./yahoo_email_cli.py workflow list` / `workflow delete <name>`.
-- Run (dry-run by default): `./yahoo_email_cli.py workflow run <name>` (add `--execute` to run). Supported step types: `select`, `move`, `delete`, `sync`, `archive`.
+- Run: `./yahoo_email_cli.py workflow run <name>` (add `--dry-run` to preview). Supported step types: `select`, `move`, `delete`, `sync`, `archive`, `folder` (with optional `when` conditions).

@@ -246,7 +246,8 @@ Chain `select`, `move`, `delete`, `sync`, and `archive` steps into reusable JSON
 
 # Preview (dry-run by default) and execute
 ./yahoo_email_cli.py workflow run wells_fargo_move
-./yahoo_email_cli.py workflow run wells_fargo_move --execute
+./yahoo_email_cli.py workflow run wells_fargo_move --dry-run
+./yahoo_email_cli.py workflow run wells_fargo_move
 ```
 
 ---

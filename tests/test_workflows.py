@@ -63,3 +63,46 @@ def test_mcp_list_workflows_single_by_name(tmp_path, monkeypatch):
     out = mcp_server.list_workflows(name="shm")
     assert json.loads(out) == steps
     assert "not found" in mcp_server.list_workflows(name="missing")
+
+
+def test_workflow_when_conditions(tmp_path, monkeypatch):
+    from unittest.mock import MagicMock
+    import client
+
+    assert workflows.validate_steps([
+        {"type": "select", "folder": "INBOX", "subject": "[SHM]"},
+        {"type": "move", "target_folder": "SHM", "when": {"selected_gt": 0}},
+    ]) == []
+    assert workflows.validate_steps([
+        {"type": "move", "target_folder": "SHM", "when": {"bad_key": 1}},
+    ]) != []
+    assert workflows.validate_steps([
+        {"type": "move", "target_folder": "SHM", "when": {"selected_gt": True}},
+    ]) != []
+
+    db_file = tmp_path / "test_wf_when.db"
+    monkeypatch.setattr(database, "get_db_path", lambda: str(db_file))
+    database.init_db()
+
+    fake_mail = MagicMock()
+
+    class FakeConn:
+        def __enter__(self):
+            return fake_mail
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(client, "IMAPConnectionManager", lambda: FakeConn())
+
+    runner = workflows.WorkflowRunner(
+        steps=[
+            {"type": "select", "folder": "INBOX", "subject": "[SHM]"},
+            {"type": "move", "target_folder": "SHM", "when": {"selected_gt": 0}},
+            {"type": "sync", "folders": ["SHM"], "days": 1, "when": {"moved_gt": 0}},
+        ]
+    )
+    out = runner.execute()
+    assert "step 1 select | ok | folder=INBOX matched=0" in out
+    assert "step 2 move | skipped | when={'selected_gt': 0}" in out
+    assert "step 3 sync | skipped | when={'moved_gt': 0}" in out
