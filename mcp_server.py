@@ -1039,19 +1039,44 @@ def run_archive(
                         total_skipped += r["pre_skipped"]
                         lines.append(f"{t_name} | ok | exported=0 skipped={r['pre_skipped']} total_in_mbox={len(final_ids)}")
                     else:
-                        with client.IMAPConnectionManager() as mail:
-                            exp, skp, updated_ids = client.export_to_mbox(
-                                mail,
-                                r["uids_by_folder"],
-                                d["output_path"],
-                                batch_size=d["batch_size"],
-                                delete_after=bool(d["delete_after"]),
-                                known_msg_ids=known_ids if cache_hit else None,
-                                archive_label=t_name,
-                                verify_folder=r["folder"],
-                                return_ids=True,
-                                cancel_check=lambda: _is_cancelled(job_id),
+                        def_exported = 0
+                        def_skipped = 0
+                        to_fetch = r["to_fetch_total"]
+
+                        def _on_progress(processed_delta: int = 0, exported_delta: int = 0, skipped_delta: int = 0, folder_name: str = "", **_kw) -> None:
+                            nonlocal def_exported, def_skipped
+                            def_exported += exported_delta
+                            def_skipped += skipped_delta
+                            database.update_job(
+                                job_id,
+                                current_item=f"{t_name} ({idx}/{len(target_names)}): {def_exported} exported, {def_skipped} skipped / {to_fetch}",
                             )
+
+                        try:
+                            with client.IMAPConnectionManager() as mail:
+                                exp, skp, updated_ids = client.export_to_mbox(
+                                    mail,
+                                    r["uids_by_folder"],
+                                    d["output_path"],
+                                    batch_size=d["batch_size"],
+                                    delete_after=bool(d["delete_after"]),
+                                    known_msg_ids=known_ids if cache_hit else None,
+                                    archive_label=t_name,
+                                    verify_folder=r["folder"],
+                                    return_ids=True,
+                                    progress_cb=_on_progress,
+                                    cancel_check=lambda: _is_cancelled(job_id),
+                                )
+                        except Exception as inner_e:
+                            if def_exported > 0:
+                                try:
+                                    partial_ids = _scan_mbox_ids_for_mcp(d["output_path"])
+                                    database.record_export_def_run(
+                                        t_name, def_exported, d["output_path"], msgid_set=partial_ids
+                                    )
+                                except Exception:
+                                    pass
+                            raise RuntimeError(f"{inner_e} (exported={def_exported}, skipped={def_skipped} before failure)") from inner_e
                         if _is_cancelled(job_id):
                             database.update_job(
                                 job_id,
