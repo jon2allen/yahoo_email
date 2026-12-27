@@ -42,8 +42,9 @@ def _resolve_select(step: dict) -> tuple[str, list[int], int]:
         total_bytes = sum(int(m.get("size") or 0) for m in matches)
         return folder, uids, total_bytes
 
+    effective_query = step.get("query") or step.get("subject") or ""
     rows = database.search_emails(
-        search_query=step.get("query") or "",
+        search_query=effective_query,
         folder_name=folder,
         limit=MAX_BULK_UIDS + 1,
         offset=0,
