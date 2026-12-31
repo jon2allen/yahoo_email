@@ -517,7 +517,7 @@ def main():
         from importlib.metadata import version as _pkg_version
         _ver = _pkg_version("yahoo-email")
     except Exception:
-        _ver = "0.6.1"
+        _ver = "0.6.2"
     _banner = (
         "****************************************\n"
         f"*  Yahoo Mail CLI Client v{_ver:<13}*\n"

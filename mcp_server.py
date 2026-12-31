@@ -27,7 +27,7 @@ try:
     from importlib.metadata import version as _pkg_version
     _MCP_VERSION = _pkg_version("yahoo-email")
 except Exception:
-    _MCP_VERSION = "0.6.1"
+    _MCP_VERSION = "0.6.2"
 
 mcp = FastMCP("yahoo_email")
 if hasattr(mcp, "_mcp_server"):
