@@ -68,14 +68,14 @@ def _resolve_select(step: dict) -> tuple[str, list[int], int]:
     return folder, uids, total_bytes
 
 
-def _check_when(when: Optional[dict], ctx: dict) -> bool:
-    """Evaluate a declarative `when` condition dict against WorkflowRunner.ctx."""
+def _check_when(when: Optional[dict], *, selected: int, moved: int = 0, deleted: int = 0) -> bool:
+    """Evaluate a declarative `when` condition against workflow counts."""
     if not when:
         return True
     metrics = {
-        "selected": len(ctx.get("uids") or []),
-        "moved": int(ctx.get("moved") or 0),
-        "deleted": int(ctx.get("deleted") or 0),
+        "selected": selected,
+        "moved": moved,
+        "deleted": deleted,
     }
     for key, target in when.items():
         field, op = key.rsplit("_", 1)
@@ -205,41 +205,40 @@ class WorkflowRunner:
             return "Validation failed:\n" + "\n".join(f"  - {e}" for e in errs)
 
         lines = [f"Workflow dry-run ({len(self.steps)} step(s)):"]
-        uids: list[int] = []
-        src_folder: Optional[str] = None
-        alt_folders: list[str] = []
+        selections: list[tuple[Optional[str], int]] = [(None, 0)]
         for idx, step in enumerate(self.steps, 1):
             stype = step["type"].lower()
-            when = step.get("when")
-            when_note = ""
-            is_conditional = False
-            if when:
-                if all(k.startswith("selected_") for k in when):
-                    if not _check_when(when, {"uids": uids, "moved": 0, "deleted": 0}):
-                        lines.append(f"  {idx}. {stype}: [skipped, when={when}]")
-                        continue
-                else:
-                    when_note = f" [conditional, when={when}]"
-                    is_conditional = True
+            when = step.get("when") or {}
+            selected_conditions = {key: value for key, value in when.items() if key.startswith("selected_")}
+            needs_run_counts = len(selected_conditions) != len(when)
+            matching = [
+                (folder, count) for folder, count in selections
+                if _check_when(selected_conditions, selected=count)
+            ]
+            if not matching:
+                lines.append(f"  {idx}. {stype}: [skipped, when={when}]")
+                continue
+            is_conditional = needs_run_counts or len(matching) != len(selections)
+            when_note = f" [conditional, when={when}]" if is_conditional else ""
             if stype == "select":
-                cand_folder, cand_uids, total_bytes = _resolve_select(step)
+                folder, uids, total_bytes = _resolve_select(step)
+                selection = (folder, len(uids))
+                # Keep prior selections for branches where this step may be skipped.
+                if not needs_run_counts:
+                    selections = [previous for previous in selections if previous not in matching]
+                if selection not in selections:
+                    selections.append(selection)
                 mb = total_bytes / (1024 * 1024)
-                if is_conditional:
-                    if cand_folder and cand_folder not in alt_folders:
-                        alt_folders.append(cand_folder)
-                    lines.append(f"  {idx}. select ({cand_folder}): {len(cand_uids):,} email(s) matched ({mb:.2f} MB){when_note}")
-                else:
-                    src_folder, uids = cand_folder, cand_uids
-                    alt_folders = []
-                    lines.append(f"  {idx}. select ({src_folder}): {len(uids):,} email(s) matched ({mb:.2f} MB)")
-                if len(cand_uids) > MAX_BULK_UIDS:
+                lines.append(f"  {idx}. select ({folder}): {len(uids):,} email(s) matched ({mb:.2f} MB){when_note}")
+                if len(uids) > MAX_BULK_UIDS:
                     lines.append(f"     ERROR: exceeds {MAX_BULK_UIDS} UID safety limit.")
-            elif stype == "move":
-                folder_desc = f"'{src_folder}'" + (f" (or {', '.join(repr(f) for f in alt_folders)} if condition met)" if alt_folders else "")
-                lines.append(f"  {idx}. move: {len(uids):,} email(s) from {folder_desc} -> '{step['target_folder']}'{when_note}")
-            elif stype == "delete":
-                folder_desc = f"'{src_folder}'" + (f" (or {', '.join(repr(f) for f in alt_folders)} if condition met)" if alt_folders else "")
-                lines.append(f"  {idx}. delete: {len(uids):,} email(s) from {folder_desc} -> Trash{when_note}")
+            elif stype in ("move", "delete"):
+                sources = " or ".join(
+                    f"{count:,} email(s) from '{folder}'" if folder else "0 email(s) selected"
+                    for folder, count in matching
+                )
+                target = f"'{step['target_folder']}'" if stype == "move" else "Trash"
+                lines.append(f"  {idx}. {stype}: {sources} -> {target}{when_note}")
             elif stype == "sync":
                 lines.append(f"  {idx}. sync: folders={step['folders']}, days={step.get('days')}{when_note}")
             elif stype == "archive":
@@ -247,7 +246,7 @@ class WorkflowRunner:
             elif stype == "folder":
                 act = (step.get("action") or "create").strip().lower()
                 extra = f" -> '{step['new_name']}'" if act == "rename" else ""
-                lines.append(f"  {idx}. folder ({act}): '{step.get('name')}'{extra}")
+                lines.append(f"  {idx}. folder ({act}): '{step.get('name')}'{extra}{when_note}")
         lines.append("Re-run with dry_run=False to execute.")
         return "\n".join(lines)
 
@@ -284,7 +283,12 @@ class WorkflowRunner:
                             processed=idx - 1,
                         )
 
-                    if step.get("when") and not _check_when(step["when"], self.ctx):
+                    if not _check_when(
+                        step.get("when"),
+                        selected=len(self.ctx["uids"]),
+                        moved=self.ctx["moved"],
+                        deleted=self.ctx["deleted"],
+                    ):
                         self.log_lines.append(f"step {idx} {stype} | skipped | when={step['when']}")
                         if self.job_id:
                             database.update_job(

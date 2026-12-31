@@ -191,4 +191,36 @@ def test_preview_conditional_select_preserves_definite_folder(tmp_path, monkeypa
         ]
     )
     out = runner.preview()
-    assert "from 'INBOX' (or 'Other' if condition met) -> Trash" in out
+    assert "1 email(s) from 'INBOX' or 1 email(s) from 'Other' -> Trash" in out
+
+
+def test_preview_delete_uses_possible_selected_counts(tmp_path, monkeypatch):
+    from unittest.mock import MagicMock, call
+
+    import client
+
+    monkeypatch.setattr(database, "get_db_path", lambda: str(tmp_path / "workflow.db"))
+    database.init_db()
+    connection = MagicMock()
+    mail = connection.__enter__.return_value
+    monkeypatch.setattr(client, "IMAPConnectionManager", lambda: connection)
+    monkeypatch.setattr(client, "list_folders", lambda mail: ["Trash"])
+    move = MagicMock(return_value=True)
+    monkeypatch.setattr(client, "move_emails_batch", move)
+
+    runner = workflows.WorkflowRunner([
+        {"type": "select", "folder": "INBOX", "uids": [1]},
+        {"type": "move", "target_folder": "Filed"},
+        {"type": "select", "folder": "Other", "uids": [2, 3], "when": {"moved_gt": 0}},
+        {"type": "delete", "when": {"selected_gt": 1}},
+    ])
+
+    preview = runner.preview()
+    assert "4. delete: 2 email(s) from 'Other' -> Trash [conditional, when={'selected_gt': 1}]" in preview
+    move.assert_not_called()
+
+    assert "step 4 delete | ok | deleted=2 from Other" in runner.execute()
+    assert move.call_args_list == [
+        call(mail, "INBOX", [1], "Filed"),
+        call(mail, "Other", [2, 3], "Trash"),
+    ]
