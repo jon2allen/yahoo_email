@@ -381,7 +381,7 @@ def list_emails(folder_name=None, limit=50, offset=0, unread_only=False, since=N
         rows = [dict(row) for row in cursor.fetchall()]
         return (rows, total) if return_total else rows
 
-def search_emails(search_query="", folder_name=None, limit=50, offset=0, since=None, before=None, from_domain=None, has_attachments=False, return_total=False):
+def search_emails(search_query="", folder_name=None, limit=50, offset=0, since=None, before=None, from_domain=None, has_attachments=False, return_total=False, subject_filter=None, sender_filter=None):
     clauses, params = _build_filter_clauses(
         folder_name=folder_name,
         since=since,
@@ -393,6 +393,12 @@ def search_emails(search_query="", folder_name=None, limit=50, offset=0, since=N
         clauses.append("(sender LIKE ? OR recipient LIKE ? OR subject LIKE ? OR body_text LIKE ?)")
         wildcard_word = f"%{word}%"
         params.extend([wildcard_word, wildcard_word, wildcard_word, wildcard_word])
+    if subject_filter:
+        clauses.append("subject LIKE ?")
+        params.append(f"%{subject_filter}%")
+    if sender_filter:
+        clauses.append("sender LIKE ?")
+        params.append(f"%{sender_filter}%")
 
     where_sql = " AND ".join(clauses)
 

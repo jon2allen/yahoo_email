@@ -42,9 +42,8 @@ def _resolve_select(step: dict) -> tuple[str, list[int], int]:
         total_bytes = sum(int(m.get("size") or 0) for m in matches)
         return folder, uids, total_bytes
 
-    effective_query = step.get("query") or step.get("subject") or ""
     rows = database.search_emails(
-        search_query=effective_query,
+        search_query=step.get("query") or "",
         folder_name=folder,
         limit=MAX_BULK_UIDS + 1,
         offset=0,
@@ -53,6 +52,8 @@ def _resolve_select(step: dict) -> tuple[str, list[int], int]:
         from_domain=step.get("from_domain"),
         has_attachments=bool(step.get("has_attachments", False)),
         return_total=False,
+        subject_filter=step.get("subject"),
+        sender_filter=step.get("sender"),
     )
     if step.get("unread_only"):
         rows = [r for r in rows if not r.get("seen")]
