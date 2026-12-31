@@ -14,6 +14,11 @@ def get_connection():
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute("PRAGMA busy_timeout=30000")
+    conn.create_function(
+        "PY_CONTAINS",
+        2,
+        lambda text, needle: bool(text and needle and str(needle).lower() in str(text).lower()),
+    )
     return conn
 
 def init_db():
@@ -394,11 +399,11 @@ def search_emails(search_query="", folder_name=None, limit=50, offset=0, since=N
         wildcard_word = f"%{word}%"
         params.extend([wildcard_word, wildcard_word, wildcard_word, wildcard_word])
     if subject_filter:
-        clauses.append("subject LIKE ?")
-        params.append(f"%{subject_filter}%")
+        clauses.append("PY_CONTAINS(subject, ?)")
+        params.append(str(subject_filter))
     if sender_filter:
-        clauses.append("sender LIKE ?")
-        params.append(f"%{sender_filter}%")
+        clauses.append("PY_CONTAINS(sender, ?)")
+        params.append(str(sender_filter))
 
     where_sql = " AND ".join(clauses)
 

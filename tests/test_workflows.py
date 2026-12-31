@@ -106,3 +106,89 @@ def test_workflow_when_conditions(tmp_path, monkeypatch):
     assert "step 1 select | ok | folder=INBOX matched=0" in out
     assert "step 2 move | skipped | when={'selected_gt': 0}" in out
     assert "step 3 sync | skipped | when={'moved_gt': 0}" in out
+
+
+def test_subject_literal_wildcards_and_unicode_case(tmp_path, monkeypatch):
+    db_file = tmp_path / "test_wf_lit.db"
+    monkeypatch.setattr(database, "get_db_path", lambda: str(db_file))
+    database.init_db()
+    database.insert_emails(
+        [
+            {
+                "uid": 1,
+                "message_id": "<1@t>",
+                "folder": "INBOX",
+                "sender": "a@example.com",
+                "subject": "500 off sale",
+                "date": "2026-12-10",
+                "size": 100,
+                "seen": 0,
+            },
+            {
+                "uid": 2,
+                "message_id": "<2@t>",
+                "folder": "INBOX",
+                "sender": "a@example.com",
+                "subject": "50% off coupon",
+                "date": "2026-12-01",
+                "size": 100,
+                "seen": 0,
+            },
+            {
+                "uid": 3,
+                "message_id": "<3@t>",
+                "folder": "INBOX",
+                "sender": "a@example.com",
+                "subject": "Événement spécial",
+                "date": "2026-12-02",
+                "size": 100,
+                "seen": 0,
+            },
+        ]
+    )
+
+    _, uids_pct, _ = workflows._resolve_select({"type": "select", "folder": "INBOX", "subject": "50% off"})
+    assert uids_pct == [2]
+
+    _, uids_uni, _ = workflows._resolve_select({"type": "select", "folder": "INBOX", "subject": "événement"})
+    assert uids_uni == [3]
+
+
+def test_preview_conditional_select_preserves_definite_folder(tmp_path, monkeypatch):
+    db_file = tmp_path / "test_wf_prev.db"
+    monkeypatch.setattr(database, "get_db_path", lambda: str(db_file))
+    database.init_db()
+    database.insert_emails(
+        [
+            {
+                "uid": 1,
+                "message_id": "<1@t>",
+                "folder": "INBOX",
+                "sender": "a@example.com",
+                "subject": "Keep",
+                "date": "2026-12-10",
+                "size": 100,
+                "seen": 0,
+            },
+            {
+                "uid": 2,
+                "message_id": "<2@t>",
+                "folder": "Other",
+                "sender": "a@example.com",
+                "subject": "Other mail",
+                "date": "2026-12-10",
+                "size": 100,
+                "seen": 0,
+            },
+        ]
+    )
+
+    runner = workflows.WorkflowRunner(
+        steps=[
+            {"type": "select", "folder": "INBOX"},
+            {"type": "select", "folder": "Other", "when": {"moved_gt": 0}},
+            {"type": "delete"},
+        ]
+    )
+    out = runner.preview()
+    assert "from 'INBOX' (or 'Other' if condition met) -> Trash" in out
