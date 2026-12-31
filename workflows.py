@@ -207,10 +207,12 @@ class WorkflowRunner:
         lines = [f"Workflow dry-run ({len(self.steps)} step(s)):"]
         uids: list[int] = []
         src_folder: Optional[str] = None
+        alt_folders: list[str] = []
         for idx, step in enumerate(self.steps, 1):
             stype = step["type"].lower()
             when = step.get("when")
             when_note = ""
+            is_conditional = False
             if when:
                 if all(k.startswith("selected_") for k in when):
                     if not _check_when(when, {"uids": uids, "moved": 0, "deleted": 0}):
@@ -218,16 +220,26 @@ class WorkflowRunner:
                         continue
                 else:
                     when_note = f" [conditional, when={when}]"
+                    is_conditional = True
             if stype == "select":
-                src_folder, uids, total_bytes = _resolve_select(step)
+                cand_folder, cand_uids, total_bytes = _resolve_select(step)
                 mb = total_bytes / (1024 * 1024)
-                lines.append(f"  {idx}. select ({src_folder}): {len(uids):,} email(s) matched ({mb:.2f} MB){when_note}")
-                if len(uids) > MAX_BULK_UIDS:
+                if is_conditional:
+                    if cand_folder and cand_folder not in alt_folders:
+                        alt_folders.append(cand_folder)
+                    lines.append(f"  {idx}. select ({cand_folder}): {len(cand_uids):,} email(s) matched ({mb:.2f} MB){when_note}")
+                else:
+                    src_folder, uids = cand_folder, cand_uids
+                    alt_folders = []
+                    lines.append(f"  {idx}. select ({src_folder}): {len(uids):,} email(s) matched ({mb:.2f} MB)")
+                if len(cand_uids) > MAX_BULK_UIDS:
                     lines.append(f"     ERROR: exceeds {MAX_BULK_UIDS} UID safety limit.")
             elif stype == "move":
-                lines.append(f"  {idx}. move: {len(uids):,} email(s) from '{src_folder}' -> '{step['target_folder']}'{when_note}")
+                folder_desc = f"'{src_folder}'" + (f" (or {', '.join(repr(f) for f in alt_folders)} if condition met)" if alt_folders else "")
+                lines.append(f"  {idx}. move: {len(uids):,} email(s) from {folder_desc} -> '{step['target_folder']}'{when_note}")
             elif stype == "delete":
-                lines.append(f"  {idx}. delete: {len(uids):,} email(s) from '{src_folder}' -> Trash{when_note}")
+                folder_desc = f"'{src_folder}'" + (f" (or {', '.join(repr(f) for f in alt_folders)} if condition met)" if alt_folders else "")
+                lines.append(f"  {idx}. delete: {len(uids):,} email(s) from {folder_desc} -> Trash{when_note}")
             elif stype == "sync":
                 lines.append(f"  {idx}. sync: folders={step['folders']}, days={step.get('days')}{when_note}")
             elif stype == "archive":
