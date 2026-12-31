@@ -209,20 +209,29 @@ class WorkflowRunner:
         src_folder: Optional[str] = None
         for idx, step in enumerate(self.steps, 1):
             stype = step["type"].lower()
+            when = step.get("when")
+            when_note = ""
+            if when:
+                if all(k.startswith("selected_") for k in when):
+                    if not _check_when(when, {"uids": uids, "moved": 0, "deleted": 0}):
+                        lines.append(f"  {idx}. {stype}: [skipped, when={when}]")
+                        continue
+                else:
+                    when_note = f" [conditional, when={when}]"
             if stype == "select":
                 src_folder, uids, total_bytes = _resolve_select(step)
                 mb = total_bytes / (1024 * 1024)
-                lines.append(f"  {idx}. select ({src_folder}): {len(uids):,} email(s) matched ({mb:.2f} MB)")
+                lines.append(f"  {idx}. select ({src_folder}): {len(uids):,} email(s) matched ({mb:.2f} MB){when_note}")
                 if len(uids) > MAX_BULK_UIDS:
                     lines.append(f"     ERROR: exceeds {MAX_BULK_UIDS} UID safety limit.")
             elif stype == "move":
-                lines.append(f"  {idx}. move: {len(uids):,} email(s) from '{src_folder}' -> '{step['target_folder']}'")
+                lines.append(f"  {idx}. move: {len(uids):,} email(s) from '{src_folder}' -> '{step['target_folder']}'{when_note}")
             elif stype == "delete":
-                lines.append(f"  {idx}. delete: {len(uids):,} email(s) from '{src_folder}' -> Trash")
+                lines.append(f"  {idx}. delete: {len(uids):,} email(s) from '{src_folder}' -> Trash{when_note}")
             elif stype == "sync":
-                lines.append(f"  {idx}. sync: folders={step['folders']}, days={step.get('days')}")
+                lines.append(f"  {idx}. sync: folders={step['folders']}, days={step.get('days')}{when_note}")
             elif stype == "archive":
-                lines.append(f"  {idx}. archive: definition '{step['name']}'")
+                lines.append(f"  {idx}. archive: definition '{step['name']}'{when_note}")
             elif stype == "folder":
                 act = (step.get("action") or "create").strip().lower()
                 extra = f" -> '{step['new_name']}'" if act == "rename" else ""
