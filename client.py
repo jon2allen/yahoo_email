@@ -1015,13 +1015,6 @@ def export_to_mbox(
                     except OSError:
                         pass
 
-                if delete_after and batch_exported_uids and trash_folder and target_folder != trash_folder:
-                    # Pre-delete safety gate: ensure mbox exists and is non-empty on disk
-                    if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
-                        if _move_uids_to_trash_server_only(mail, target_folder, batch_exported_uids, trash_folder):
-                            database.mark_emails_archived(target_folder, batch_exported_uids, label)
-                        mail.select(target_folder)
-
                 if progress_cb:
                     progress_cb(
                         processed_delta=batch_new + batch_skipped,
@@ -1029,6 +1022,13 @@ def export_to_mbox(
                         skipped_delta=batch_skipped,
                         folder_name=target_folder,
                     )
+
+                if delete_after and batch_exported_uids and trash_folder and target_folder != trash_folder:
+                    # Pre-delete safety gate: ensure mbox exists and is non-empty on disk
+                    if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
+                        if _move_uids_to_trash_server_only(mail, target_folder, batch_exported_uids, trash_folder):
+                            database.mark_emails_archived(target_folder, batch_exported_uids, label)
+                        mail.select(target_folder)
                 if tuples_in_resp < len(batch):
                     raise imaplib.IMAP4.abort(
                         f"Yahoo throttled RFC822 fetch in {target_folder} ({tuples_in_resp}/{len(batch)} returned); reconnecting..."
